@@ -1,61 +1,30 @@
 package CondErrors;
 import StreamIO::*;
+// mkFoo, mkBar and mkMerge: the modules of CondPorts, used here with
+// arguments for which some of their ports do not exist.
+import CondPorts::*;
 
-module (Integer lanes, Bool hasEn) mkErrFoo (
-    input #(8) a
-    if (hasEn)
-        input en
-    if (lanes != 0) begin
-        interface StreamIn#(Bit#(8)) si
-        output busy
-    end
-    output #(8) y
-);
 `ifdef BODY_USE
+// The body reads an input that does not exist for these arguments.
+module (Bool hasEn) mkBodyUse (input #(8) a if (hasEn) input en output #(8) y);
     assign y = en ? a : 0;
-`else
-    Bool go = True;
-    if (hasEn) go = en;
-    assign y = go ? a : 0;
+endmodule
 `endif
-    if (lanes != 0) begin
-        assign si.ready = True;
-        assign busy = si.valid;
-    end
-endmodule
-
-module (Integer lanes) mkErrBar (
-    if (lanes != 0)
-        interface StreamOut#(Bit#(8)) so
-    output y
-);
-    if (lanes != 0) begin
-        assign so.valid = True;
-        assign so.x = 1;
-    end
-    assign y = True;
-endmodule
-
-// Same name and type in two branches: one port.
-module (Integer mode) mkErrMerge (
-    if (mode == 0)
-        input #(8) d
-    else if (mode == 1)
-        input #(8) d
-    output #(8) y
-);
-    if (mode < 2) assign y = d; else assign y = 0;
-endmodule
 
 module mkErrTop (input #(8) x input g output #(8) y1, y2
                  interface StreamOut#(Bit#(8)) so);
-    let v <- mkErrFoo(0, False);
-    let w <- mkErrFoo(0, False);
-    let m0 <- mkErrMerge(0);
-    let m2 <- mkErrMerge(2);
+    let v <- mkFoo(0, False);
+    let m0 <- mkMerge(0);
+    let m2 <- mkMerge(2);
     assign v.a = x;
-    assign w.a = x;
     assign m0.d = x;
+`ifdef BODY_USE
+    // Two instances of one key: the body, and its error, once.
+    let e <- mkBodyUse(False);
+    let f <- mkBodyUse(False);
+    assign e.a = x;
+    assign f.a = x;
+`endif
 `ifdef DRIVE_ABSENT
     assign v.en = g;
 `endif
@@ -64,8 +33,8 @@ module mkErrTop (input #(8) x input g output #(8) y1, y2
 `else
     assign y2 = m2.y;
 `endif
-    let b0 <- mkErrBar(0);
-    let b1 <- mkErrBar(1);
+    let b0 <- mkBar(0);
+    let b1 <- mkBar(1);
     assign so.valid = False;
     assign so.x = 0;
 `ifdef CONNECT_MISMATCH

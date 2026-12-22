@@ -67,33 +67,20 @@ if {$vtest} {
     find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {y\[3:2\]}
     find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {Previous drive at}
 }
-# A composite port field and a basic port have the same flat name.
-erase NativeLocalErrors.bo
-compile_verilog_fail_error NativeLocalErrors.bsv T0161 1 mkBadPorts {-D FLAT_COLLISION}
-if {$vtest} {
-    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {si\.ready}
-}
-# The diagnostic names both source paths, with the indices of vector elements.
-foreach {variant message} {
-    INDEX_COLLISION     {Ports ci_11_x and ci\[11\]\.x both generate ci_11_x\.}
-    NESTED_COLLISION    {Ports o\.a_b and o\.a\.b both generate o_a_b\.}
-    TWO_INDEX_COLLISION {Ports cv_1_11_x and cv\[1\]\[11\]\.x both generate cv_1_11_x\.}
+# Flat name collisions name both source paths, with the indices of vector
+# elements (T0161). Parameters after the module name, as in a legacy
+# module, and bidirectional ports (syntax.md 4.1) are rejected (P0225).
+foreach {variant code message} {
+    FLAT_COLLISION      T0161 {si\.ready}
+    INDEX_COLLISION     T0161 {Ports ci_11_x and ci\[11\]\.x both generate ci_11_x\.}
+    NESTED_COLLISION    T0161 {Ports o\.a_b and o\.a\.b both generate o_a_b\.}
+    TWO_INDEX_COLLISION T0161 {Ports cv_1_11_x and cv\[1\]\[11\]\.x both generate cv_1_11_x\.}
+    PARAMS_AFTER_NAME   P0225 {declares its parameters before the module name}
+    INOUT_PORT          P0225 {Bidirectional ports are not supported}
 } {
     erase NativeLocalErrors.bo
-    compile_verilog_fail_error NativeLocalErrors.bsv T0161 1 mkBadPorts "-D $variant"
+    compile_verilog_fail_error NativeLocalErrors.bsv $code 1 mkBadPorts "-D $variant"
     if {$vtest} { find_regexp NativeLocalErrors.bsv.bsc-vcomp-out $message }
-}
-# Parameters written after the module name, as in a legacy module.
-erase NativeLocalErrors.bo
-compile_verilog_fail_error NativeLocalErrors.bsv P0225 1 mkBadPorts {-D PARAMS_AFTER_NAME}
-if {$vtest} {
-    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {declares its parameters before the module name}
-}
-# Bidirectional ports are not supported (syntax.md 4.1).
-erase NativeLocalErrors.bo
-compile_verilog_fail_error NativeLocalErrors.bsv P0225 1 mkBadPorts {-D INOUT_PORT}
-if {$vtest} {
-    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {Bidirectional ports are not supported}
 }
 erase NativeLocalErrors.bo
 compile_verilog_fail_error NativeLocalErrors.bsv T0159 1 {} {-D IMPORT_COLLISION}

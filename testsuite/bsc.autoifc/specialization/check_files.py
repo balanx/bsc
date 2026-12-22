@@ -369,18 +369,27 @@ def effects(bsc):
     simulate("mkEffects", 10)
 
 
-def sources(bsc):
-    # Forcing an instance before forwarding it must preserve its origin.
+# A typeclass with a module that uses it, and a type for its instances.
+DATUM = "package Datum; typedef struct { Bit#(8) x; } Word deriving(Bits); endpackage\n"
+
+
+def seed(result):
     Path("Seed.bsv").write_text("""package Seed;
 typeclass Weight#(type t);
     function Integer weight(t x);
 endtypeclass
 module #(type t) mkSeed(output #(8) y) provisos (Weight#(t), Bits#(t,n));
     t z = unpack(0);
-    assign y = fromInteger(weight(z) + valueOf(n));
+    assign y = fromInteger(%s);
 endmodule
 endpackage
-""")
+""" % result)
+    Path("Datum.bsv").write_text(DATUM)
+
+
+def sources(bsc):
+    # Forcing an instance before forwarding it must preserve its origin.
+    seed("weight(z) + valueOf(n)")
     impl = """package Impl;
 import Seed::*;
 import Datum::*;
@@ -389,8 +398,6 @@ instance Weight#(Word);
 endinstance
 endpackage
 """
-    wrd = "package Datum; typedef struct { Bit#(8) x; } Word deriving(Bits); endpackage\n"
-    Path("Datum.bsv").write_text(wrd)
     Path("Impl.bsv").write_text(impl)
     top("Test", """Word w = unpack(0);
     messageM(integerToString(weight(w)));
@@ -411,7 +418,7 @@ endmodule""")
     bsc.build("Test")
     assert bsc.check(child, key)[0] == prev
     for f, code, delta in [("Impl", impl.replace("= 5", "= 6"), 14),
-                           ("Datum", wrd.replace("Bit#(8)", "Bit#(9)"), 15)]:
+                           ("Datum", DATUM.replace("Bit#(8)", "Bit#(9)"), 15)]:
         Path(f + ".bsv").write_text(code)
         bsc.build("Test")
         cur, _ = bsc.check(child, key)
@@ -423,18 +430,7 @@ endmodule""")
 def implementations(bsc):
     # Instance origins qualify both providers and edges. A different
     # implementation must not satisfy another branch of the same design.
-    Path("Seed.bsv").write_text("""package Seed;
-typeclass Weight#(type t);
-    function Integer weight(t x);
-endtypeclass
-module #(type t) mkSeed(output #(8) y) provisos (Weight#(t), Bits#(t,n));
-    t z = unpack(0);
-    assign y = fromInteger(weight(z));
-endmodule
-endpackage
-""")
-    Path("Datum.bsv").write_text(
-        "package Datum; typedef struct { Bit#(8) x; } Word deriving(Bits); endpackage\n")
+    seed("weight(z)")
     # The generic and specific instances can legally coexist in the top
     # package. Each child was compiled with just its own instance in scope.
     for name, value, typ in [("A", 5, "a"), ("B", 9, "Word")]:
