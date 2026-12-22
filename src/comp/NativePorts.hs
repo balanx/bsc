@@ -228,15 +228,13 @@ registerFields kinds = foldr insert ([],[])
           in (s:ss,d:ds)
     insert d (ss,ds) = (ss,d:ds)
 
-data Access = Reading | Driving
-
 -- The drivable endpoint of a port field selected from an interface.
 portSink :: Position -> PortKind -> CExpr -> CExpr
 portSink p k e = portOp p SinkFn k [cVApply (setIdPosition (getPosition e) idAsIfc) [e]]
 
 drivePort :: Position -> CExpr -> [PortStep] -> CExpr -> CExpr -> CExpr
 drivePort p sink ss lhs rhs =
-    portCall p "portDrive" [posLiteral p, desc, sink, portExtent p Driving ss, portUpdate p rhs ss]
+    portCall p "portDrive" [posLiteral p, desc, sink, portExtent p ss, portUpdate p rhs ss]
   where
     desc = stringLiteralAt p (pvpString lhs ++ " = " ++ pvpString rhs)
 
@@ -244,17 +242,14 @@ drivePort p sink ss lhs rhs =
 -- and the subset receiving data on this cycle. Work in packed bits from
 -- the leaf up. In particular a full assignment never decodes a marker as
 -- a value of the payload type (that would lose inactive union payloads).
-portExtent :: Position -> Access -> [PortStep] -> CExpr
-portExtent p access ss = CLam (Right active) (walk ss)
+portExtent :: Position -> [PortStep] -> CExpr
+portExtent p ss = CLam (Right active) (walk ss)
   where
     local s = setInternal (mk_dangling_id s p)
     active = local "$port_active"
     value = local "$port_value"
     base = local "$port_base"
     new = local "$port_field"
-    mode = case access of
-      Reading -> CCon idFalse []
-      Driving -> CCon idTrue []
     walk steps = CLam (Right value) (go (CVar value) steps)
     go x [] = portCall p "portFullMask" [x]
     go x (Field f:rest) =
@@ -262,9 +257,9 @@ portExtent p access ss = CLam (Right active) (walk ss)
           setter = CLam (Right base) (CLam (Right new) (CStructUpd (CVar base) [(f,CVar new)]))
       in portCall p "portFieldMask" [posLiteral p,x,getter,setter,walk rest]
     go x (Index pos i:rest) =
-      portCall pos "portIndexMask" [posLiteral pos,mode,CVar active,x,i,walk rest]
+      portCall pos "portIndexMask" [posLiteral pos,CVar active,x,i,walk rest]
     go x (Slice hi lo:rest) =
-      let part = portCall p "portBitMask" [posLiteral p,mode,x,hi,lo]
+      let part = portCall p "portBitMask" [posLiteral p,x,hi,lo]
       in case rest of
            [] -> part
            _  -> CSubUpdate p (numLiteralAt p (0::Integer)) (hi,lo) (go (CSub2 x hi lo) rest)

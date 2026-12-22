@@ -1,6 +1,6 @@
 -- Bounds on port accesses are elaboration facts, not a rewriting of the
 -- hardware index.  An unrecognised expression can only widen the check.
-module PortRange (possibleIndex, sliceWidth, fieldLayout, spans) where
+module PortRange (possibleIndex, fieldLayout, spans) where
 
 import Data.Bits ((.&.), (.|.), xor, complement, testBit)
 import Data.List (sort)
@@ -64,27 +64,6 @@ possibleIndex view w e = do
         PrimAnd -> return (\j -> j .&. complement c == 0)
         PrimOr  -> return (\j -> j .|. c == j)
         _ -> return (const True)
-
--- A fixed-width slice may use two expressions with a common base (e.g.
--- i+3:i or i+4:i+1). A different base cannot justify pruning any bits.
-sliceWidth :: Monad m => (IExpr a -> m (IExpr a)) -> IExpr a -> IExpr a ->
-              m (Maybe Integer)
-sliceWidth view hi lo = do
-    (h,a) <- base hi
-    (l,b) <- base lo
-    return (if h == l && a >= b then Just (a-b+1) else Nothing)
-  where
-    base e = do
-      x <- view e
-      case x of
-        IAps (ICon _ (ICPrim _ op)) _ [u,v] | op == PrimAdd || op == PrimSub -> do
-          u' <- view u
-          v' <- view v
-          return $ case (literal u',literal v') of
-            (_,Just n) -> (u',if op == PrimAdd then n else -n)
-            (Just n,_) | op == PrimAdd -> (v',n)
-            _ -> (x,0)
-        _ -> return (x,0)
 
 -- Map each packed output position to a bit of the replacement field,
 -- least significant bit first. The symbolic update has independent old

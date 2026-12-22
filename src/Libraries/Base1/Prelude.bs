@@ -3433,29 +3433,27 @@ portFieldMask__ :: (Bits a n, Bits b k) => Position__ -> a ->
 portFieldMask__ pos x get put rest =
     primPortMask pos (\raw v -> pack (put (unpack raw) (unpack v))) (rest (get x))
 
-primitive primPortSliceMask :: Position__ -> Bit dx -> Bit dx -> Bit n
-portBitMask__ :: (PrimIndex ix dx) => Position__ -> Bool -> Bit n -> ix -> ix -> Bit n
-portBitMask__ pos writing _ hi lo =
+portBitMask__ :: (PrimIndex ix dx) => Position__ -> Bit n -> ix -> ix -> Bit n
+portBitMask__ pos _ hi lo =
     if isStaticIndex hi && isStaticIndex lo then
         let h = toStaticIndex hi
             l = toStaticIndex lo
         in if l < 0 || h < l || h >= valueOf n
            then primError pos "Port bit range out of bounds"
            else fromInteger (2 ** (h+1) - 2 ** l)
-    else if writing then primGenerateError 132 pos "A port drive requires static slice bounds."
-    else primPortSliceMask pos (toDynamicIndex hi) (toDynamicIndex lo)
+    else primGenerateError 132 pos "A port drive requires static slice bounds."
 
 -- For a runtime index, distinguish the union used for coverage/conflicts
 -- from the selected bits used to zero all other candidates in this cycle.
 primitive primPortIndexMask :: Position__ -> a -> Bit 1 -> Bit dx -> Bit k -> Bit n
 portIndexMask__ :: (Bits a n, Bits b k, PrimIndex ix dx, PrimUpdateable a b) =>
-    Position__ -> Bool -> Bool -> a -> ix -> (b -> Bit k) -> Bit n
-portIndexMask__ pos writing active x i rest =
+    Position__ -> Bool -> a -> ix -> (b -> Bit k) -> Bit n
+portIndexMask__ pos active x i rest =
     let j = toStaticIndex i
         len = div (valueOf n) (max 1 (valueOf k))
     in if valueOf k == 0 then 0
        else if isStaticIndex i && (j < 0 || j >= len)
-       then if writing then primError pos "Port index out of bounds" else 0
+       then primError pos "Port index out of bounds"
        else primPortIndexMask pos x (primOrd active) (toDynamicIndex i) (rest _)
 
 --- PrimUnit

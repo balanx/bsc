@@ -4,7 +4,7 @@ module IExpandPorts (
     Evaluator(..), portReference, canCollapseSelection, possibleIndex,
     emptyPortVector, markEmpty, emptySide,
     connectLeaf, drive, watch, staticValue, warnUndriven, registeredPort,
-    fieldMask, indexMask, sliceMask,
+    fieldMask, indexMask,
     readValue, portFinal, portFinalOf, finalRefs, finalBits, finalPart, pendingError
     ) where
 
@@ -13,7 +13,7 @@ import qualified Data.Array as Array
 import qualified Data.Bits as Bits
 import Data.List (find, foldl', intercalate, nub)
 import qualified Data.Map as M
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (isJust)
 import qualified Data.Set as S
 
 import CType (TISort(..), StructSubType(..))
@@ -322,15 +322,6 @@ indexMask ev pos ty dx k n active idx child = do
             _ -> filter possible [0..len-1]
       return (P pTrue (iMkLitSize n (foldl' add 0 indices)))
     _ -> reduce ev (portConcat k (map gate [0..len-1]))
-
-sliceMask :: Evaluator -> Integer -> Integer -> HExpr -> HExpr -> G PExpr
-sliceMask ev dx n hi lo = do
-  width <- Range.sliceWidth (view ev) hi lo
-  possible <- possibleIndex ev dx lo
-  let include acc i =
-        let count = min (n-i) (fromMaybe n width)
-        in acc Bits..|. Bits.shiftL (2^count-1) (fromInteger i)
-  return (P pTrue (iMkLitSize n (foldl' include 0 (filter possible [0..n-1]))))
 
 -- Keep independently driven spans independent in the expression too.
 -- In particular a later runtime bit must not make a constant bit read

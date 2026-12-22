@@ -3780,8 +3780,6 @@ conAp' _ (ICPrim _ PrimPortIndexMask) _
   pos <- evalPosition posE
   enabled <- evalInteger active
   Ports.indexMask portEval pos ty dx k n (enabled /= 0) idx child
-conAp' _ (ICPrim _ PrimPortSliceMask) _
-       [T (ITNum dx),T (ITNum n),E _,E hi,E lo] = Ports.sliceMask portEval dx n hi lo
 
 -- A read of an instance output, for the unread-output warning. The
 -- selector may be a runtime condition or array index: mark every leaf.

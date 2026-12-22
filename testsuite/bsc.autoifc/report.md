@@ -8,7 +8,7 @@
 
 ### 1.1 当前回归
 
-2026-12-22 在 Linux 上用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库都由分支 `autoifc` 的 v0.2.3（`c680aa72`）加上端口语句名字的集中修改重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时约 11.5 分钟。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,568 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。`foldLayout`、`portFunction` 和端口语句三次重构前后，bsc.autoifc 全部用例生成的 238 个 RTL 文件逐字节相同；重构前的这份 RTL 保存在仓库外的 `../bsc-rtl/`（相对仓库根目录），目录结构同 `testsuite/bsc.autoifc/`，供以后的重构对照。此后端口编号的负数暗号改为命名常量，改动了 Prelude 和展开器，只跑了相关测试：bsc.autoifc 1,075 项、bsc.bluetcl 的 `targeted/port_types` 43 项全部通过。238 个 RTL 文件中有 6 个（均在 `native/`）只有展开器生成的中间信号名的编号后缀不同，如 `low__h265` 变为 `low__h264`，把 `__h` 后的数字归一后全部相同：Prelude 中原来每处现算的字面量 `(-1)` 换成了只求值一次的共享常量，展开时的分配次数变了，之后生成的名字编号随之移动，硬件不变。再之后把端口类型名集中到 `NativePorts.portTypes`，只改编译器，只跑了相关测试：bsc.autoifc 1,075 项、`targeted/port_types` 43 项全部通过，238 个 RTL 文件与 v0.2.5 的输出逐字节相同。比 `autoifc` v1.2 的全回归多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
+2026-12-22 在 Linux 上用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库都由分支 `autoifc` 的 v0.2.3（`c680aa72`）加上端口语句名字的集中修改重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时约 11.5 分钟。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,568 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。`foldLayout`、`portFunction` 和端口语句三次重构前后，bsc.autoifc 全部用例生成的 238 个 RTL 文件逐字节相同；重构前的这份 RTL 保存在仓库外的 `../bsc-rtl/`（相对仓库根目录），目录结构同 `testsuite/bsc.autoifc/`，供以后的重构对照。此后端口编号的负数暗号改为命名常量，改动了 Prelude 和展开器，只跑了相关测试：bsc.autoifc 1,075 项、bsc.bluetcl 的 `targeted/port_types` 43 项全部通过。238 个 RTL 文件中有 6 个（均在 `native/`）只有展开器生成的中间信号名的编号后缀不同，如 `low__h265` 变为 `low__h264`，把 `__h` 后的数字归一后全部相同：Prelude 中原来每处现算的字面量 `(-1)` 换成了只求值一次的共享常量，展开时的分配次数变了，之后生成的名字编号随之移动，硬件不变。再之后把端口类型名集中到 `NativePorts.portTypes`，只改编译器，只跑了相关测试：bsc.autoifc 1,075 项、`targeted/port_types` 43 项全部通过，238 个 RTL 文件与 v0.2.5 的输出逐字节相同。删除读取用的死代码时改了 Prelude，同样只跑相关测试，全部通过；238 个 RTL 文件中 6 个的 `__h` 编号移动，其中 `native/mkRangeDynamic.v` 的表达式名还带着编号的残余数字（`i190` 变为 `i188`，见[可选改进](#21-可选改进记录确认需要时再做)），代入这一对改名后归一，全部相同。比 `autoifc` v1.2 的全回归多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
 
 | 范围 | 通过 | 预期失败 | 意外失败 |
 |---|---:|---:|---:|
@@ -291,27 +291,21 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 
 - 分支 `autoifc` 的 v1.2 包含哈希命名、第 2 批遗留问题和本轮清理，提交前全回归 31 个套件 26,483 项通过、133 项预期失败、0 项意外失败。
 - 分支 `autoifc`（曾名 `pr1`）在上游之上先放 4 个与本特性无关的修复，再合并原 `autoifc` 至 v1.2 的提交。v0.1 对应端口树遍历和 Prelude 协议的重构，本仓库没有单独的 v0.1 提交。修改的起点和清单见[相对起点的修改](impl.md#9-相对起点的修改)，v0.1 的全回归见[当前回归](#11-当前回归)。
+- 复查新语法代码结构后记下的问题已全部关闭（v0.2.2 起），已做的改动和有意不改的理由见 [impl.md 的代码结构的取舍](impl.md#111-代码结构的取舍)。
 
-### 2.1 代码结构（记录，暂不处理）
-
-端口树遍历和 Prelude 协议重构之后，复查新语法的改动。第 2 项与之同类，是成对的方向变体；第 1、3 项是样板代码和死代码。已完成的有：`Layout` 树原有三套遍历，统一为 `PortLayout.foldLayout`；按端口种类选择 Prelude 函数的 16 处，统一为 `NativePorts.portFunction` 的表；端口语句（`assign`、`<>`、守卫）的名字统一由 `NativePorts.statementName` 给出，空向量的归属改用专用标签，不再借用 `newGroup__`、`bindGroup__` 的 `Id`。端口语句没有改成 CSyntax 的专门构造：那样要在老语法和 Classic 共用的十几个上游模块（`CSyntax`、`CFreeVars`、`CSubst`、`CVPrint`、`ParseOp`、`CtxRed`、`IConvLet`、`GenBin` 等）中加入只为新语法服务的分支，而这些特殊形式只存在于解析到 TCheck 之间，送给展开器的 `connectGroups__` 调用仍要按位置传参，收益与代价不相称。端口路径的多种表示经复查不再合并：静态路径只有 `LayoutStep` 一个来源，显示（`stepsPath`）、内部编码名（`encodePortPath`）和引脚名（`flattenUSId`）都由它推出，各写一次；`PortPaths.PortStep` 是可含运行时下标和切片的 `assign` 左值路径，`CVParserPorts` 中用 `pvpString` 打印的是用户写的原文，二者与静态路径是不同的概念；`GenWrap.portPath` 从 `WrapField` 的字符串和扁平字段名反推路径，是唯一的反向解析，只用于老语法包装路径上引脚重名的报错，保留。端口编号的两个负数暗号改为有名字的常量：Prelude 的 `unregisteredPort__`（-1）和 `absentPort__`（-2），展开器用 `IExpandPorts.registeredPort` 判断；没有改成带标签的类型，因为展开器收到的仍是整数，而每次端口操作都要多一次匹配。IType 层的端口结构识别（`IExpandPorts.portReference`、`emptyPortVector`）保留：它在展开的高频路径上，CType 版的 `portNode` 要经 `iToCT` 转换，而 `iToCT` 只能处理具体类型；两层之间唯一重复的端口类型名改为共用 `NativePorts.portTypes`（`portTypeKind`），端口接口的识别本来就共用 `isPortInterface`。
-
-| 编号 | 问题 | 证据 | 建议 | 优先级 |
-|---|---|---|---|---|
-| 1 | 原语处理的样板代码：IExpand 中 14 个端口原语，`evalPosition posE` 重复 16 次，`evalString nameE` 重复 8 次 | [`IExpand.hs`](../../src/comp/IExpand.hs) 的 `handlePrim` | 抽一个取位置和名字的辅助函数 | 低 |
-| 2 | 成对的方向变体多：`readInput`/`readOutput`、`inputSink`/`outputSink`、`inputEndpoint`/`outputEndpoint`、`exposeInput`/`exposeOutput`、`absentInput`/`absentOutput` | `Prelude.bs` | 用类型类或统一的端点类型合并 | 低 |
-| 3 | 死代码：`NativePorts.Access` 的 `Reading` 从未被构造，`portExtent` 中对它的分支是删除读取检查后留下的 | [`NativePorts.portExtent`](../../src/comp/NativePorts.hs) | 删除 `Access`，`portExtent` 只保留驱动的情形 | 低 |
-
-### 2.2 可选改进（记录，确认需要时再做）
+### 2.1 可选改进（记录，确认需要时再做）
 
 - **原生模块中间信号的编号。** `变量名__h编号`、`表达式名___d编号`、`表达式名__q编号` 中的编号是展开器的堆单元号或定义计数，数值大，与该信号无关的改动也会让它移动，见 [syntax.md §5.1](syntax.md#51-端口寄存器和名字)。可在生成 RTL 前，只对原生模块把编号改为同名信号在模块内按固定顺序编排的小序号，如 `low__h264` 改为 `low__1`，保留 `__` 以免与用户的名字冲突。名字更短，编号只在同名信号的个数或顺序改变时才变。代价是一个改名处理和冲突检查，原生模块的 RTL 一次性改名，原生与老语法模块的命名从此不同。bsc.autoifc 中按 `___d[0-9]+` 匹配名字的两处检查不受影响。
 - **上游老语法的 `__q` 编号在 `-u` 联编时不确定。** 老语法模块用 `aVeriQuirks`，`__q` 编号跟随字符串的登记顺序；同一个 `L.bsv`，单独编译与经 `bsc -u` 先编译依赖时生成的 `mkL.v` 中 `__q1`、`__q2` 对调（[impl.md](impl.md) 的"写出"一段）。这是上游已有的行为，不属于新语法；要修可让老语法也按拼写排序，但会改变上游部分期望文件中的编号。
 
-### 2.3 特性拆分提交（记录，提交时处理）
+- **下次更新 `.bo`、`.ba` 格式号时删除 `Prim.PrimPortSliceMask`。** 原语 `primPortSliceMask` 已删除，但 `.bo`、`.ba` 按 `PrimOp` 在类型中的位置编码原语，构造器暂时保留，以免改变其后原语的编码。
+- **上游的表达式名会带上 `__h` 编号的残余数字。** `SignalNaming.dropGeneratedSuffixes` 用正则 `__[a-z][0-9]` 去掉被引用变量的编号后缀，只去掉一位数字，如 `i1__h590` 在表达式名中写作 `i190`。编号移动时这些数字也跟着变，按 [syntax.md §8.4](syntax.md#84-生成检查与增量编译) 归一时抓不到。改成 `[0-9]+` 会改变老语法的输出，属于上游的行为，暂不改。
+
+### 2.2 特性拆分提交（记录，提交时处理）
 
 - 特性按主题（基本端口、组合接口、条件端口、独立生成）和命名分别提交。拆分要改写提交历史，提交前先征得同意。
 
-### 2.4 编译性能（研究中，不改代码）
+### 2.3 编译性能（研究中，不改代码）
 
 - 前端随模块规模超线性增长，老语法同样如此。单个模块含 N 个实例或规则时，不带 `-v` 的实测（`-v` 自身的统计会使耗时翻倍）：
 
@@ -357,7 +351,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
   - 多进程方案不能每个 key 开一个进程：每块约 7 ms，而每个进程要先做 0.3–0.4 s 的包前端。要用常驻的工作进程池，每个进程只做一次前端、连续处理多个 key；按 8 个工作进程估计，16 × 16 约 0.9 s，2.7×。进程内多线程开销最小、最接近上限，但有驻留顺序和全局状态的问题。
 - 并行方案（按上限估计）：S0 各综合根分别编译，用 `make -j`，不改编译器；S1 后端异步，1.06–1.2×；S2 展开串行、调度和后端并行，1.06–1.44×；S3 子树并行展开，1.14–3.1×（以上为 33–73 个模块的合成设计；由大量不同小模块分层组成的设计见上表，可达 4–6×）；P4 多进程具体化，子模块交给独立进程，父模块读 `.ba`。`Ord Id` 按驻留编号比较，进程内多线程会使驻留顺序不确定。已有三处输出与驻留顺序无关：`.bo` 中的关联类型缓存和字典绑定，以及原生模块 RTL 中 `__q` 临时信号的编号；其余按 `Id` 排序或遍历的输出没有逐一排查，所以进程内并行（S1–S3）代价很高。多进程（S0、P4）各有自己的驻留表，不受影响；输出文件已是先写临时文件再改名，多个进程共用输出目录时不会读到写了一半的文件。
 
-### 2.5 检查提醒
+### 2.4 检查提醒
 
 - `bsc -v` 的版本号取自构建时的 HEAD，不标记未提交的修改。用工作区构建时，report.md 记录的版本号是上一次提交的；对外发布报告前，核对版本号与实际提交是否一致。
 

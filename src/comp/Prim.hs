@@ -335,6 +335,8 @@ data PrimOp =
         | PrimPortInput
         | PrimPortMask
         | PrimPortIndexMask
+        -- No longer produced. PrimOp is stored in .bo and .ba by its
+        -- position in this type; remove it with the next format change.
         | PrimPortSliceMask
         | PrimPortParam
         | PrimNativeInstance
@@ -529,7 +531,6 @@ toPrim i = tp (getIdBaseString i)                -- XXXXX
         tp "primPortInput" = PrimPortInput
         tp "primPortMask" = PrimPortMask
         tp "primPortIndexMask" = PrimPortIndexMask
-        tp "primPortSliceMask" = PrimPortSliceMask
         tp "primPortParam" = PrimPortParam
 
         tp "primSeq" = PrimSeq
