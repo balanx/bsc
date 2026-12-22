@@ -27,7 +27,7 @@ import PreIds
 import CSyntax
 import CSyntaxUtil
 import PortLayout (checkPinNames)
-import NativePorts (PortKind(..), portCall, registerFields, isPortInterface)
+import NativePorts (PortKind(..), PortFunction(..), portOp, registerFields, isPortInterface)
 import PortTypes (nativeFieldKind, normalPortType)
 import TCMisc (expandSynN)
 import SymTab(SymTab, TypeInfo(..), FieldInfo(..), findType, addTypesUQ,
@@ -1388,11 +1388,9 @@ mkNewModDef genIfcMap (def@(CDef i (CQType _ t) dcls), cqt, vtis, vps) =
        top = setInternal (mk_dangling_id "__$native_top" (getPosition i))
        expose f k = let p = getPosition f
                         raw = cVApply idAsIfc [CSelect (CVar top) f]
-                        exposeField = case k of
-                          PortIn -> portCall p "exposeInput" [raw]
-                          PortGroup -> portCall p "exposeGroup"
-                                         [posLiteral p,stringLiteralAt p (getIdBaseString f),raw]
-                          _ -> portCall p "exposeOutput" [raw]
+                        exposeField = portOp p ExposeFn k $ case k of
+                          PortGroup -> [posLiteral p,stringLiteralAt p (getIdBaseString f),raw]
+                          _ -> [raw]
                     in CSExpr Nothing exposeField
        exposed = [expose f k | FInf f [] r _ <- fts, Just k <- [nativeFieldKind sym r]]
        lexp | not (null exposed) =

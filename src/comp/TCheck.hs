@@ -33,8 +33,8 @@ import qualified Pred(name)
 import Scheme
 import SolvedBinds
 import Assump
-import NativePorts (PortKind(..), sideOfCon, requiredRelation, nativeDirection, portCall, portId,
-                    drivePort, portSink)
+import NativePorts (PortKind(..), sideOfCon, requiredRelation, nativeDirection, portId,
+                    drivePort, portSink, PortFunction(..), portOp)
 import PortPaths (PortStep(..), splitPortPath)
 import PortTypes (legacyMethod, legacyProvider, needsPortCheck, legacyCheck,
                   interfaceFields, isAuto, nativeConstructor, groupEquations, portReceiver,
@@ -1977,8 +1977,7 @@ tryReadDesugar base_expr readTag as td orig_expr = do
          when called $ err (pos, ENativePortType (pfpString orig_expr ++
              " is a data port. Read it without parentheses" ++
              (if k == PortIn then " or use 'assign' to drive it." else ".")))
-         tiExpr as td $ if k == PortIn then portCall pos "readInput" [posLiteral pos,raw]
-                        else portCall pos "readOutput" [posLiteral pos,raw]
+         tiExpr as td $ portOp pos ReadFn k [posLiteral pos,raw]
      (_, Just ti, Nothing) -> do
        let unqual_id_read = id_read (getPosition e)
        -- qualify by the package of the type constructor

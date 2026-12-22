@@ -4,7 +4,7 @@
 module NativePorts(
     nativeIfcName, checkNativeIfcNames, checkNativeAliases, nativeDirection, PortKind(..), portId, portType, portCall, registerFields,
     isPortInterface, portField, PortSide(..), decodeSide, sideCon, sideOfCon, PortRelation(..), requiredRelation,
-    drivePort, portSink
+    drivePort, portSink, PortFunction(..), portFunction, portOp
     ) where
 
 import Data.Char (toUpper)
@@ -13,7 +13,7 @@ import PVPrint (pvpString)
 import PortPaths (PortStep(..))
 import CSyntax
 import CSyntaxUtil
-import Error (EMsg, ErrMsg(..))
+import Error (EMsg, ErrMsg(..), internalError)
 import CType (getArrows, tyConArgs)
 import Pragma (IfcPragma(..), Pragma(..), PProp(..))
 import FStringCompat
@@ -152,6 +152,33 @@ portType pos name = TAp (cTCon (portId pos name))
 portCall :: Position -> String -> [CExpr] -> CExpr
 portCall pos name = cVApply (portId pos name)
 
+-- An operation on one port. Prelude has one function of each operation
+-- for each kind of port: the names below are the only place where the
+-- compiler chooses between them.
+data PortFunction = BindFn | ExposeFn | AbsentFn | SinkFn | EndpointFn | LocalFn | ReadFn | PortFn
+  deriving (Eq,Show)
+
+-- For an input, an output (also an output register) and a composite port.
+functions :: PortFunction -> (String,String,Maybe String)
+functions BindFn = ("bindInput","bindOutput",Just "bindGroup")
+functions ExposeFn = ("exposeInput","exposeOutput",Just "exposeGroup")
+functions AbsentFn = ("absentInput","absentOutput",Just "absentGroup")
+functions SinkFn = ("inputSink","outputSink",Nothing)
+functions EndpointFn = ("inputEndpoint","outputEndpoint",Nothing)
+functions LocalFn = ("localInput","localOutput",Nothing)
+functions ReadFn = ("readInput","readOutput",Nothing)
+functions PortFn = ("inputPort","outputPort",Nothing)
+
+portFunction :: PortFunction -> PortKind -> String
+portFunction f k = case (k,functions f) of
+    (PortIn,(i,_,_)) -> i
+    (PortGroup,(_,_,Just g)) -> g
+    (PortGroup,_) -> internalError ("NativePorts.portFunction: no " ++ show f ++ " of a composite port")
+    (_,(_,o,_)) -> o
+
+portOp :: Position -> PortFunction -> PortKind -> [CExpr] -> CExpr
+portOp p f k = portCall p (portFunction f k)
+
 -- Inline and separately synthesized implementations both allocate an
 -- identity for each basic field.  It survives aliasing of the interface.
 registerFields :: [(Id,PortKind)] -> [CDefl] -> ([CStmt],[CDefl])
@@ -162,11 +189,7 @@ registerFields kinds = foldr insert ([],[])
           let pos = getPosition f
               name = getIdBaseString f
               i = setInternal (mk_dangling_id ("__$ref_" ++ name) pos)
-              bind = case k of
-                PortIn -> "bindInput"
-                PortGroup -> "bindGroup"
-                _ -> "bindOutput"
-              expr = portCall pos bind [posLiteral pos,stringLiteralAt pos name,value]
+              expr = portOp pos BindFn k [posLiteral pos,stringLiteralAt pos name,value]
               s = CSBind (CPVar i) Nothing [] expr
               d = CLValue f [CClause [] [] (CVar i)] []
           in (s:ss,d:ds)
@@ -176,8 +199,7 @@ data Access = Reading | Driving
 
 -- The drivable endpoint of a port field selected from an interface.
 portSink :: Position -> PortKind -> CExpr -> CExpr
-portSink p k e = portCall p (if k == PortIn then "inputSink" else "outputSink")
-    [cVApply (setIdPosition (getPosition e) idAsIfc) [e]]
+portSink p k e = portOp p SinkFn k [cVApply (setIdPosition (getPosition e) idAsIfc) [e]]
 
 drivePort :: Position -> CExpr -> [PortStep] -> CExpr -> CExpr -> CExpr
 drivePort p sink ss lhs rhs =

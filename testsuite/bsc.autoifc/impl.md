@@ -290,7 +290,7 @@ end
 | 条件端口 | `primPortCondition`、`primPortGuard`、`primPortAbsent`、`primPortAbsentUse`、`primPortCast` |
 | 检查 | `primPortParam`（实参须为常量）、`primPortLegacy`（老语法提供者） |
 
-**谁生成哪些调用。** 编译器用 [`portCall`、`portId`](../../src/comp/NativePorts.hs) 按名字引用这些函数。
+**谁生成哪些调用。** 编译器用 [`portCall`、`portId`](../../src/comp/NativePorts.hs) 按名字引用这些函数。同一种操作对输入、输出和组合端口各有一个函数，如 `bindInput__`、`bindOutput__`、`bindGroup__`；这类按端口种类的选择一律经 [`portFunction`、`portOp`](../../src/comp/NativePorts.hs)，名字只写在它的表 `functions` 中，调用处只给出操作（`BindFn`、`ExposeFn`、`AbsentFn`、`SinkFn`、`EndpointFn`、`LocalFn`、`ReadFn`、`PortFn`）和端口种类。
 
 | 编译器模块 | 生成的调用 |
 |---|---|
@@ -313,6 +313,7 @@ end
 | 新的诊断 | [`Error`](../../src/comp/Error.hs) 中加构造和 `getErrorText`，按含义选码：P0225–P0228 声明和写法，T0159–T0163 类型，G 码展开和生成；登记到 syntax.md 的[诊断码](syntax.md#112-诊断码)和本文的诊断表；在对应目录的 `.exp` 中加负例 |
 | 新的选项 | [`Flags`](../../src/comp/Flags.hs) 加字段；[`FlagsDecode`](../../src/comp/FlagsDecode.hs) 加默认值、`externalFlags` 条目和 `showFlagsRaw`；更新 `testsuite/bsc.options` 中帮助和选项列表的 13 个期望输出 |
 | 新的值参数类别 | [`IExpandParams.inspectParam`](../../src/comp/IExpandParams.hs) 决定是否须为常量、如何检查；[`SpecKey`](../../src/comp/SpecKey.hs) 决定是否进入 key 及其编码；见上文修改注意事项中 `IExpandParams` 一行 |
+| 新的端口种类（如双向引脚） | 在 [`NativePorts.functions`](../../src/comp/NativePorts.hs) 中为每种操作写上新种类的函数名，`PortKind` 加构造器；调用处只需处理新种类在语义上的差别，如有无 sink 和 endpoint |
 | 新的端口形状（如新的容器） | CType 层的 [`portNode`](../../src/comp/PortTypes.hs)，IType 层的 [`portReference`、`emptyPortVector`](../../src/comp/IExpandPorts.hs)，[`layout`](../../src/comp/PortLayout.hs)、[`PortBoundary`](../../src/comp/PortBoundary.hs)、[`portContext`](../../src/comp/PortResolve.hs) |
 | 持久化的新字段 | [`BinData`](../../src/comp/BinData.hs)、[`GenBin`](../../src/comp/GenBin.hs)、[`GenABin`](../../src/comp/GenABin.hs)，更新[格式号](#81-当前文件头)，重建标准库 |
 | 新的语句或端口声明写法 | [`CVParser`](../../src/comp/Parser/BSV/CVParser.lhs) 解析；[`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 降级；`getFVIS`、`getUFVIS` 等在 [`CVParserCommon`](../../src/comp/Parser/BSV/CVParserCommon.lhs) 中的语句遍历要覆盖新语句；syntax.md 的[语法摘要](syntax.md#3-语法摘要)同步更新 |
@@ -625,18 +626,18 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 73 个文件，新增 19 个（3,073 行），修改 54 个（增 3,322 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 73 个文件，新增 19 个（3,092 行），修改 54 个（增 3,319 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
 | 文件 | 行数 | 作用 |
 |---|---:|---|
-| [`NativePorts.hs`](../../src/comp/NativePorts.hs) | 225 | 端口字段和端口操作的共用构造：Prelude 端口函数的调用、根接口字段的登记（`registerFields`）、驱动（`drivePort`）、端口归属 `PortSide` 与 `PortSide__` 构造器的对应 |
+| [`NativePorts.hs`](../../src/comp/NativePorts.hs) | 247 | 端口字段和端口操作的共用构造：Prelude 端口函数的调用和按端口种类选择函数的表（`portFunction`）、根接口字段的登记（`registerFields`）、驱动（`drivePort`）、端口归属 `PortSide` 与 `PortSide__` 构造器的对应 |
 | [`PortTypes.hs`](../../src/comp/PortTypes.hs) | 299 | 端口类型的结构识别（`portNode`）和分类（`portShape`），方法结果、老语法提供者的检查，`Flipped` 的接收者类型，连线两端的类型等式（`groupEquations`） |
 | [`PortResolve.hs`](../../src/comp/PortResolve.hs) | 77 | 读入导入签名后，补组合接口的对偶类型和数据叶子需要的约束 |
 | [`PortDecls.hs`](../../src/comp/PortDecls.hs) | 71 | 生成组合接口的翻转对偶类型（`addCompositeTypes`） |
-| [`PortLayout.hs`](../../src/comp/PortLayout.hs) | 253 | 具体接口的布局树（`Layout`）及其遍历（`foldLayout`）、整组操作（`groupExpr`）、`<>` 连线（`connectionExpr`，组合接口和基本端口）、引脚重名检查 |
-| [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 111 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
+| [`PortLayout.hs`](../../src/comp/PortLayout.hs) | 252 | 具体接口的布局树（`Layout`）及其遍历（`foldLayout`）、整组操作（`groupExpr`）、`<>` 连线（`connectionExpr`，组合接口和基本端口）、引脚重名检查 |
+| [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 109 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
 | [`PortPaths.hs`](../../src/comp/PortPaths.hs) | 38 | 把端口访问拆成根表达式和字段、下标、切片 |
 | [`PortRange.hs`](../../src/comp/PortRange.hs) | 136 | 动态下标的候选范围、切片宽度和字段的打包位范围 |
 | [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 416 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
@@ -662,7 +663,7 @@ def suffix(key):
 |  | [`Parser/BSV.hs`](../../src/comp/Parser/BSV.hs)（+1/−1）、[`Lex.hs`](../../src/comp/Lex.hs)（+2/−2） | 导出 `bsvParseSource`；词法项派生 `Show` |
 |  | [`Pragma.hs`](../../src/comp/Pragma.hs)（+32）、[`PragmaCheck.hs`](../../src/comp/PragmaCheck.hs)（+16/−1）、[`CVPrint.hs`](../../src/comp/CVPrint.hs)（+1） | 新属性 `PPNativeModule`、`PPNativeAlias`、`PPNativeChildren`、`PPOutputRegs`、`RPNativeConnection`、`PINativeIfc`、`PIComposite`；原生综合边界同样按扁平字段名检查方法属性 |
 |  | [`CSyntaxUtil.hs`](../../src/comp/CSyntaxUtil.hs)（+6） | `cToVector` |
-| 类型检查 | [`TCheck.hs`](../../src/comp/TCheck.hs)（+252/−21） | `assign` 和 `connectGroups` 的类型推断（两端按端口引用检查），端口读取的去糖，写端口的检查，Classic 包使用原生模块（T0160） |
+| 类型检查 | [`TCheck.hs`](../../src/comp/TCheck.hs)（+251/−21） | `assign` 和 `connectGroups` 的类型推断（两端按端口引用检查），端口读取的去糖，写端口的检查，Classic 包使用原生模块（T0160） |
 |  | [`TypeCheck.hs`](../../src/comp/TypeCheck.hs)（+119/−18）、[`TIMonad.hs`](../../src/comp/TIMonad.hs)（+81/−8） | 原生模块按引用关系一遍补约束（`inferNatives`）；记录实例与类型形参的对应，推不出时报 T0163 |
 |  | [`ContextErrors.hs`](../../src/comp/ContextErrors.hs)（+28/−4） | `Flipped` 用于非组合接口时只报一条 T0031；原生模块的约束补到模块类型上 |
 |  | [`GenSign.hs`](../../src/comp/GenSign.hs)（+5/−3） | 只有 `deriving(Bits)` 的结构体在签名中带 `Bits`，表示按声明顺序打包 |
@@ -678,6 +679,7 @@ def suffix(key):
 |  | [`APaths.hs`](../../src/comp/APaths.hs)（+21/−8） | 组合环报 G0032 时按端口路径和驱动来源说明 |
 |  | [`AVeriQuirks.hs`](../../src/comp/AVeriQuirks.hs)（+10/−1）、[`ASyntaxUtil.hs`](../../src/comp/ASyntaxUtil.hs)（+13/−21） | `aVeriQuirksStable` 按名字拼写给定义排序后再编号临时信号；`tsortADefsBy` |
 | 文件与主流程 | [`bsc.hs`](../../src/comp/bsc.hs)（+219/−67） | 原生根的选择和串行生成，调用一遍补约束，写 `.bo` 和清单 |
+|  | [`GenWrap.hs`](../../src/comp/GenWrap.hs)（+75/−41） | 保留原生模块模板，等具体类型确定后再处理；老语法综合根转发原生实例的根接口时暴露其端口（`ExposeFn`）；包装与原生综合根共用引脚重名检查 |
 |  | [`Depend.hs`](../../src/comp/Depend.hs)（+19/−16） | 解析结果 `ParsedPackage`，按 `-remove-dollar` 求输出文件名 |
 |  | [`GenBin.hs`](../../src/comp/GenBin.hs)（+11/−10）、[`BinData.hs`](../../src/comp/BinData.hs)（+29） | `encodeBinFile` 取代 `genBinFile`，记录结构体的 `deriving(Bits)`，格式号 `bsc-bo-20261220-2`；新属性和 `Definition` 的编码 |
 |  | [`GenABin.hs`](../../src/comp/GenABin.hs)（+24/−11）、[`ABin.hs`](../../src/comp/ABin.hs)（+4/−1）、[`ABinUtil.hs`](../../src/comp/ABinUtil.hs)（+14/−13） | `.ba` 格式号 `bsc-ba-20261220-2`，`abmi_identity`，`moduleChildren` |

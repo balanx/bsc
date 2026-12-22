@@ -86,7 +86,7 @@ groupExpr flags st op pos name ty = do
           let binder = temp (encodePortPath path)
               common = [posLiteral pos,stringLiteralAt pos path]
               make | op == Allocate = portCall pos "newGroup" common
-                   | otherwise = portCall pos "bindGroup" (common ++ [ref])
+                   | otherwise = portOp pos BindFn PortGroup (common ++ [ref])
           in ([CSBind (CPVar binder) Nothing [] make], CVar binder)
       | otherwise = ([],cToVector False [])
     operation path _ ref (Basic dir _ ft) =
@@ -102,14 +102,14 @@ groupExpr flags st op pos name ty = do
           input = dir == PortIn
       in case op of
            Allocate | input ->
-              let (ss,result) = put "localInput" (common ++ [noRead (CVar wire)])
+              let (ss,result) = put (portFunction LocalFn dir) (common ++ [noRead (CVar wire)])
               in (CSBind (CPVar wire) Nothing [] bypass:ss,result)
-                    | otherwise -> put "localOutput" common
+                    | otherwise -> put (portFunction LocalFn dir) common
            Finish | input -> ([],raw)
                   | otherwise -> put "finishOutput" [raw]
-           Absent -> ([],portCall pos (if input then "absentInput" else "absentOutput") common)
-           Register -> put (if input then "bindInput" else "bindOutput") (common ++ [raw])
-           Expose -> ([CSExpr Nothing (portCall pos (if input then "exposeInput" else "exposeOutput") [raw])],raw)
+           Absent -> ([],portOp pos AbsentFn dir common)
+           Register -> put (portFunction BindFn dir) (common ++ [raw])
+           Expose -> ([CSExpr Nothing (portOp pos ExposeFn dir [raw])],raw)
     operation _ _ _ _ = internalError "PortLayout.groupExpr: a group is not a leaf"
 
 -- An empty vector needs a binder but no pin. Preserve field and index
@@ -229,8 +229,7 @@ connectionExpr flags st pos both (l,leftSide,lt) (r,rightSide,rt) = do
           reversePairs = [pair | pair@((_,t,_),_) <- pairs, source t]
       unless (both || null reversePairs) $ Left
         ("Reverse direction for " ++ describeAll reversePairs ++ ". Use '<>' for a bidirectional connection.")
-    let endpoint k e = portCall pos (if k == PortIn then "inputEndpoint" else "outputEndpoint")
-                                    [posLiteral pos,e]
+    let endpoint k e = portOp pos EndpointFn k [posLiteral pos,e]
         connect ((f,t,ref),(g,u,other)) =
           let common = [posLiteral pos,stringLiteralAt pos (l ++ f),stringLiteralAt pos (r ++ g),
                         CCon (if both then idTrue else idFalse) []]

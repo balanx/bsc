@@ -153,21 +153,21 @@
 >             PortGroup -> conditional i
 >                            (binding Nothing i t (portCall p "newGroup"
 >                              [posLiteral p,stringLiteralAt p (getIdBaseString i)]))
->                            [ISBind p [] (Right i) (marker i "absentGroup")]
+>                            [ISBind p [] (Right i) (marker i (portFunction AbsentFn PortGroup))]
 >         field (PortDecl k _ i _) =
 >           let p = getIdPosition i
->               def f x absent =
->                 return (CLValue i [CClause [] [] (guarded i (portCall p f [x]) (marker i absent))] [])
+>               def x = return (CLValue i [CClause [] []
+>                         (guarded i (portOp p PortFn k [x]) (marker i (portFunction AbsentFn k)))] [])
 >           in case k of
->             PortIn -> def "inputPort" (CSelect (CVar (privateId i)) (id_write p)) "absentInput"
+>             PortIn -> def (CSelect (CVar (privateId i)) (id_write p))
 >             PortGroup -> return (CLValue i [CClause [] [] (CVar (resultId i))] [])
 >             PortOut -> return (CLValue i [CClause [] [] (CVar (resultId i))] [])
->             PortReg -> def "outputPort" (CSelect (CVar (privateId i)) (id_read p)) "absentOutput"
+>             PortReg -> def (CSelect (CVar (privateId i)) (id_read p))
 >         resultId i = setInternal (mk_dangling_id ("$result_" ++ getIdBaseString i) (getPosition i))
 >         finish = concat [conditional i
 >                           (binding Nothing (resultId i) (portType p "OutputPort" t)
 >                             (portCall p "portFinish" [CVar (privateId i)]))
->                           [ISEqual p (Right (resultId i)) (marker i "absentOutput")] |
+>                           [ISEqual p (Right (resultId i)) (marker i (portFunction AbsentFn PortOut))] |
 >                           PortDecl PortOut t i _ <- decls, let p = getIdPosition i] ++
 >                  concat [binding Nothing (resultId i) t
 >                           (portCall p "finishGroup" [posLiteral p,stringLiteralAt p (getIdBaseString i),CVar i]) |

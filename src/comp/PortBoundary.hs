@@ -79,7 +79,7 @@ boundary flags st (owner,absent) pos raw = do
     -- so that a later whole-group connection can check its direction.
     walk path _ _ (Array 0 _) =
         let i = reference path
-            bind = portCall pos "bindGroup" [posLiteral pos,stringLiteralAt pos path,cToVector False []]
+            bind = portOp pos BindFn PortGroup [posLiteral pos,stringLiteralAt pos path,cToVector False []]
         in return (([],[],[CSBind (CPVar i) Nothing [] bind]),CVar i)
     walk path keys ref (Basic kind t fieldTy) = do
         let p = getPosition (last keys)
@@ -91,16 +91,14 @@ boundary flags st (owner,absent) pos raw = do
             -- the empty tuple convention for a zero-width argument.
             toField = cVApply idToWrapField [proxy,label,mkList p [],label,noRead ref]
             fromField = cVApply idFromWrapField [proxy,CVar (argument name)]
-            showPort = portCall p (if input then "exposeInput" else "exposeOutput") [noRead ref]
-            bind = portCall p (if input then "bindInput" else "bindOutput")
-                        [posLiteral p,stringLiteralAt p path,fromField]
+            showPort = portOp p ExposeFn kind [noRead ref]
+            bind = portOp p BindFn kind [posLiteral p,stringLiteralAt p path,fromField]
             i = reference path
             missing = S.member path absent
-            marker = portCall p (if input then "absentInput" else "absentOutput")
-                        [posLiteral p,stringLiteralAt p (owner ++ "." ++ path)]
+            marker = portOp p AbsentFn kind [posLiteral p,stringLiteralAt p (owner ++ "." ++ path)]
             stmt = CSBindT (CPVar i) Nothing [] (CQType [] fieldTy)
                        (if missing then cVApply (idReturn p) [marker] else bind)
-            sink = portCall p (if input then "inputSink" else "outputSink") [noRead ref]
+            sink = portOp p SinkFn kind [noRead ref]
             present = CLam (Right top) (portCall p "portPresentBit" [sink])
         n <- maybe (internalError ("PortBoundary: cannot resolve the Bits width of port " ++ path))
                    Right (getBitWidth flags st t)
