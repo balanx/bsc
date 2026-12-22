@@ -2,7 +2,8 @@
 -- Local and instance ports differ in how their sinks are resolved. They
 -- use the same Prelude calls, mask arguments and source descriptions.
 module NativePorts(
-    nativeIfcName, checkNativeIfcNames, checkNativeAliases, nativeDirection, PortKind(..), portId, portType, portCall, registerFields,
+    nativeIfcName, checkNativeIfcNames, checkNativeAliases, nativeDirection, portTypeKind,
+    PortKind(..), portId, portType, portCall, registerFields,
     isPortInterface, portField, PortSide(..), decodeSide, sideCon, sideOfCon, PortRelation(..), requiredRelation,
     drivePort, portSink, PortFunction(..), portFunction, portOp,
     PortStatement(..), statementName, statementCall, isStatement, isPortStatement
@@ -141,11 +142,20 @@ portField k t i = CField i (Just pragmas) (CQType [] typ) [] Nothing
       PortGroup -> (t,[])
       _ -> (portType pos "OutputPort" t, [PIAlwaysRdy, PIArgNames []])
 
+-- The type constructors of port values in Prelude, with the direction of
+-- the port. PortSink__ holds the number of a port and has no direction.
+-- Both the type checker (CType) and the elaborator (IType) use this list.
+portTypes :: [(Id, Maybe PortKind)]
+portTypes = [(portId noPosition "InputPort", Just PortIn),
+             (portId noPosition "OutputPort", Just PortOut),
+             (portId noPosition "PortSink", Nothing)]
+
+-- Just the direction, if any, when the constructor is a port type.
+portTypeKind :: Id -> Maybe (Maybe PortKind)
+portTypeKind i = lookup i portTypes
+
 nativeDirection :: CType -> Maybe PortKind
-nativeDirection t
-    | leftCon t == Just (portId noPosition "InputPort") = Just PortIn
-    | leftCon t == Just (portId noPosition "OutputPort") = Just PortOut
-    | otherwise = Nothing
+nativeDirection t = leftCon t >>= portTypeKind >>= id
 
 portType :: Position -> String -> CType -> CType
 portType pos name = TAp (cTCon (portId pos name))

@@ -13,7 +13,7 @@ import qualified Data.Array as Array
 import qualified Data.Bits as Bits
 import Data.List (find, foldl', intercalate, nub)
 import qualified Data.Map as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as S
 
 import CType (TISort(..), StructSubType(..))
@@ -27,7 +27,7 @@ import ISyntaxUtil
 import ITransform (iTransExpr)
 import IWireSet (wsAddClock)
 import IntegerUtil (mask)
-import NativePorts (portId, PortSide(..), isPortInterface)
+import NativePorts (PortSide(..), isPortInterface, portTypeKind)
 import qualified PortRange as Range
 import PortTypes (holdsNativeInterface)
 import Position
@@ -229,8 +229,7 @@ portReference t | emptyPortVector t = groupElement t
 portReference (ITAp t _) = portReference t
 portReference (ITCon _ _ (TIstruct (SInterface pragmas) _)) =
     isPortInterface pragmas
-portReference (ITCon i _ _) =
-    i `elem` map (portId noPosition) ["InputPort", "OutputPort", "PortSink"]
+portReference (ITCon i _ _) = isJust (portTypeKind i)
 portReference _ = False
 
 -- Keep the selection through projection from tuples and user structs,

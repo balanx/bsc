@@ -313,7 +313,7 @@ end
 | 新的诊断 | [`Error`](../../src/comp/Error.hs) 中加构造和 `getErrorText`，按含义选码：P0225–P0228 声明和写法，T0159–T0163 类型，G 码展开和生成；登记到 syntax.md 的[诊断码](syntax.md#112-诊断码)和本文的诊断表；在对应目录的 `.exp` 中加负例 |
 | 新的选项 | [`Flags`](../../src/comp/Flags.hs) 加字段；[`FlagsDecode`](../../src/comp/FlagsDecode.hs) 加默认值、`externalFlags` 条目和 `showFlagsRaw`；更新 `testsuite/bsc.options` 中帮助和选项列表的 13 个期望输出 |
 | 新的值参数类别 | [`IExpandParams.inspectParam`](../../src/comp/IExpandParams.hs) 决定是否须为常量、如何检查；[`SpecKey`](../../src/comp/SpecKey.hs) 决定是否进入 key 及其编码；见上文修改注意事项中 `IExpandParams` 一行 |
-| 新的端口种类（如双向引脚） | 在 [`NativePorts.functions`](../../src/comp/NativePorts.hs) 中为每种操作写上新种类的函数名，`PortKind` 加构造器；调用处只需处理新种类在语义上的差别，如有无 sink 和 endpoint |
+| 新的端口种类（如双向引脚） | 在 [`NativePorts.functions`](../../src/comp/NativePorts.hs) 中为每种操作写上新种类的函数名，`PortKind` 加构造器；新的端口值类型写进 `NativePorts.portTypes`，类型检查（`nativeDirection`）和展开器（`IExpandPorts.portReference`）都查这张表；调用处只需处理新种类在语义上的差别，如有无 sink 和 endpoint |
 | 新的端口形状（如新的容器） | CType 层的 [`portNode`](../../src/comp/PortTypes.hs)，IType 层的 [`portReference`、`emptyPortVector`](../../src/comp/IExpandPorts.hs)，[`layout`](../../src/comp/PortLayout.hs)、[`PortBoundary`](../../src/comp/PortBoundary.hs)、[`portContext`](../../src/comp/PortResolve.hs) |
 | 持久化的新字段 | [`BinData`](../../src/comp/BinData.hs)、[`GenBin`](../../src/comp/GenBin.hs)、[`GenABin`](../../src/comp/GenABin.hs)，更新[格式号](#81-当前文件头)，重建标准库 |
 | 新的语句或端口声明写法 | [`CVParser`](../../src/comp/Parser/BSV/CVParser.lhs) 解析；[`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 降级；`getFVIS`、`getUFVIS` 等在 [`CVParserCommon`](../../src/comp/Parser/BSV/CVParserCommon.lhs) 中的语句遍历要覆盖新语句；syntax.md 的[语法摘要](syntax.md#3-语法摘要)同步更新 |
@@ -626,13 +626,13 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 73 个文件，新增 19 个（3,125 行），修改 54 个（增 3,328 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 73 个文件，新增 19 个（3,134 行），修改 54 个（增 3,328 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
 | 文件 | 行数 | 作用 |
 |---|---:|---|
-| [`NativePorts.hs`](../../src/comp/NativePorts.hs) | 270 | 端口字段和端口操作的共用构造：Prelude 端口函数的调用和按端口种类选择函数的表（`portFunction`）、端口语句的名字（`statementName`）、根接口字段的登记（`registerFields`）、驱动（`drivePort`）、端口归属 `PortSide` 与 `PortSide__` 构造器的对应 |
+| [`NativePorts.hs`](../../src/comp/NativePorts.hs) | 280 | 端口字段和端口操作的共用构造：Prelude 端口函数的调用和按端口种类选择函数的表（`portFunction`）、端口语句的名字（`statementName`）、根接口字段的登记（`registerFields`）、驱动（`drivePort`）、端口归属 `PortSide` 与 `PortSide__` 构造器的对应 |
 | [`PortTypes.hs`](../../src/comp/PortTypes.hs) | 299 | 端口类型的结构识别（`portNode`）和分类（`portShape`），方法结果、老语法提供者的检查，`Flipped` 的接收者类型，连线两端的类型等式（`groupEquations`） |
 | [`PortResolve.hs`](../../src/comp/PortResolve.hs) | 77 | 读入导入签名后，补组合接口的对偶类型和数据叶子需要的约束 |
 | [`PortDecls.hs`](../../src/comp/PortDecls.hs) | 71 | 生成组合接口的翻转对偶类型（`addCompositeTypes`） |
@@ -640,7 +640,7 @@ def suffix(key):
 | [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 109 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
 | [`PortPaths.hs`](../../src/comp/PortPaths.hs) | 38 | 把端口访问拆成根表达式和字段、下标、切片 |
 | [`PortRange.hs`](../../src/comp/PortRange.hs) | 136 | 动态下标的候选范围、切片宽度和字段的打包位范围 |
-| [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 427 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
+| [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 426 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
 | [`IExpandFinal.hs`](../../src/comp/IExpandFinal.hs) | 153 | 模块体展开结束后，把读到的占位值换成最终驱动值，检查组合环 |
 | [`IExpandParams.hs`](../../src/comp/IExpandParams.hs) | 241 | 实例化时求值并检查实参，返回交给求值器的模块表达式 |
 | [`CVParserPorts.lhs`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 432 | 原生模块体的转换：端口存储、`assign` 和 `<>` 的降级（含本模块基本端口的 `<>` 端点）、条件端口 |
