@@ -149,15 +149,15 @@ module mkTest5_expanded (
   //   ready  => RDY_method10           1   Bit#(1)
   //   result => method10              39   {Vector::Vector#(3, Test5::TS)}
   output  RDY_method10;
-  output  [ 2 : 0 ] method10_0_a;  // method10[38:36]
-  output  [ 3 : 0 ] method10_0_b;  // method10[35:32]
-  output  [ 5 : 0 ] method10_0_c;  // method10[31:26]
+  output  [ 2 : 0 ] method10_0_a;  // method10[12:10]
+  output  [ 3 : 0 ] method10_0_b;  // method10[9:6]
+  output  [ 5 : 0 ] method10_0_c;  // method10[5:0]
   output  [ 2 : 0 ] method10_1_a;  // method10[25:23]
   output  [ 3 : 0 ] method10_1_b;  // method10[22:19]
   output  [ 5 : 0 ] method10_1_c;  // method10[18:13]
-  output  [ 2 : 0 ] method10_2_a;  // method10[12:10]
-  output  [ 3 : 0 ] method10_2_b;  // method10[9:6]
-  output  [ 5 : 0 ] method10_2_c;  // method10[5:0]
+  output  [ 2 : 0 ] method10_2_a;  // method10[38:36]
+  output  [ 3 : 0 ] method10_2_b;  // method10[35:32]
+  output  [ 5 : 0 ] method10_2_c;  // method10[31:26]
 
   // ====================
   // Method = method20
@@ -188,15 +188,15 @@ module mkTest5_expanded (
   wire   RDY_method9;
   wire   [ 3 : 0 ] method9;
   wire   RDY_method10;
-  wire   [ 2 : 0 ] method10_0_a;  // method10[38:36]
-  wire   [ 3 : 0 ] method10_0_b;  // method10[35:32]
-  wire   [ 5 : 0 ] method10_0_c;  // method10[31:26]
+  wire   [ 2 : 0 ] method10_0_a;  // method10[12:10]
+  wire   [ 3 : 0 ] method10_0_b;  // method10[9:6]
+  wire   [ 5 : 0 ] method10_0_c;  // method10[5:0]
   wire   [ 2 : 0 ] method10_1_a;  // method10[25:23]
   wire   [ 3 : 0 ] method10_1_b;  // method10[22:19]
   wire   [ 5 : 0 ] method10_1_c;  // method10[18:13]
-  wire   [ 2 : 0 ] method10_2_a;  // method10[12:10]
-  wire   [ 3 : 0 ] method10_2_b;  // method10[9:6]
-  wire   [ 5 : 0 ] method10_2_c;  // method10[5:0]
+  wire   [ 2 : 0 ] method10_2_a;  // method10[38:36]
+  wire   [ 3 : 0 ] method10_2_b;  // method10[35:32]
+  wire   [ 5 : 0 ] method10_2_c;  // method10[31:26]
   wire   RDY_method20;
   wire   [ 3 : 0 ] method20;
 
@@ -233,7 +233,7 @@ module mkTest5_expanded (
    .method9( method9 ),
    .method9_in1( method9_in1 ),
    .RDY_method10( RDY_method10 ),
-   .method10( { method10_0_a,method10_0_b,method10_0_c,method10_1_a,method10_1_b,method10_1_c,method10_2_a,method10_2_b,method10_2_c } ),
+   .method10( { method10_2_a,method10_2_b,method10_2_c,method10_1_a,method10_1_b,method10_1_c,method10_0_a,method10_0_b,method10_0_c } ),
    .RDY_method20( RDY_method20 ),
    .method20( method20 )
   );

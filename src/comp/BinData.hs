@@ -44,6 +44,7 @@ import SchedInfo(SchedInfo(..), MethodConflictInfo(..),
 import Pragma
 import ASyntax
 import ISyntax
+import SpecArtifact (Definition(..))
 import Wires
 import CType
 import IntLit
@@ -730,6 +731,8 @@ instance Bin IdProp where
                                   = do putI 35 ; toBin poss
     writeBytes IdPParserGenerated = putI 36
     writeBytes IdPIncoherent      = putI 37
+    writeBytes (IdPPortStorage port)
+                                  = do putI 38 ; toBin port
     readBytes = do
         i <- getI
         case i of
@@ -762,6 +765,7 @@ instance Bin IdProp where
           35 -> do poss <- fromBin; return (IdPInlinedPositions poss)
           36 -> return IdPParserGenerated
           37 -> return IdPIncoherent
+          38 -> do port <- fromBin; return (IdPPortStorage port)
           n  -> internalError $ "BinData.Bin(IdProp).readBytes: " ++ show n
 
 
@@ -801,6 +805,10 @@ instance Bin PProp where
     writeBytes (PPdeprecate txt)        = do putI 31; toBin txt
     writeBytes (PPinst_hide)            = putI 32
     writeBytes (PPinst_hide_all)        = putI 33
+    writeBytes (PPNativeModule ts vs)   = do putI 34; toBin ts; toBin vs
+    writeBytes (PPOutputRegs os)        = do putI 35; toBin os
+    writeBytes (PPNativeAlias t)        = do putI 36; toBin t
+    writeBytes PPNativeChildren         = putI 37
     readBytes = do
         i <- getI
         case i of
@@ -837,6 +845,10 @@ instance Bin PProp where
           31 -> do txt <- fromBin; return (PPdeprecate txt)
           32 -> return PPinst_hide
           33 -> return PPinst_hide_all
+          34 -> PPNativeModule <$> fromBin <*> fromBin
+          35 -> PPOutputRegs <$> fromBin
+          36 -> PPNativeAlias <$> fromBin
+          37 -> return PPNativeChildren
           n  -> internalError $ "BinData.Bin(PProp).readBytes: " ++ show n
 
 instance Bin PPnm where
@@ -857,6 +869,8 @@ instance Bin IfcPragma where
     writeBytes (PIResultName fs)    = do putI 4 ; toBin fs
     writeBytes (PIAlwaysRdy )       = putI 5
     writeBytes (PIAlwaysEnabled )   = putI 6
+    writeBytes (PIComposite i)       = do putI 8 ; toBin i
+    writeBytes (PINativeIfc i)      = do putI 7 ; toBin i
     readBytes = do
         i <- getI
         case i of
@@ -867,6 +881,8 @@ instance Bin IfcPragma where
           4 -> do fs <- fromBin;  return (PIResultName fs)
           5 -> do                 return (PIAlwaysRdy )
           6 -> do                 return (PIAlwaysEnabled)
+          7 -> PINativeIfc <$> fromBin
+          8 -> PIComposite <$> fromBin
           n -> internalError $ "BinData.Bin(IfcPragms).readBytes: " ++ show n
 
 instance Bin RulePragma where
@@ -880,6 +896,7 @@ instance Bin RulePragma where
     writeBytes RPclockCrossingRule              = putI 7
     writeBytes (RPdoc txt)                      = do putI 8; toBin txt
     writeBytes RPhide                           = putI 9
+    writeBytes (RPNativeConnection name xs)     = do putI 10; toBin name; toBin xs
     readBytes = do tag <- getI
                    case tag of
                      0 -> return RPfireWhenEnabled
@@ -892,6 +909,7 @@ instance Bin RulePragma where
                      7 -> return RPclockCrossingRule
                      8 -> do txt <- fromBin; return (RPdoc txt)
                      9 -> return RPhide
+                     10 -> RPNativeConnection <$> fromBin <*> fromBin
                      n -> internalError $ "BinData.Bin(RulePragma).readBytes: " ++ show n
 
 instance (Bin t, Ord t) => Bin (SchedulePragma t) where
@@ -990,6 +1008,17 @@ instance Bin VName where
     readBytes = do { s <- fromBin; return (VName s) }
 
 -- ----------
+-- Module bindings have the same encoding in .bo and .ba.
+instance Bin Definition where
+    writeBytes (Legacy k) = do putI 0; toBin k
+    writeBytes (Native k origins) = do putI 1; toBin k; toBin origins
+    readBytes = do
+        tag <- getI
+        case tag of
+          0 -> Legacy <$> fromBin
+          1 -> Native <$> fromBin <*> fromBin
+          n -> internalError $ "Bin(Definition).readBytes: " ++ show n
+
 -- Bin AType
 
 instance Bin AType where

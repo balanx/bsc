@@ -1,0 +1,40 @@
+# Module body (syntax.md 5.1, 5.2)
+#
+# Baseline: behaviour of the current BSC that the new syntax relies on.
+# Tests of the new syntax are added here.
+
+# A hand-written "method" in the body clashes with a variable of the
+# same name, so generated code builds the interface directly
+compile_verilog_fail_error E3Clash.bsv T0011
+
+# Use before assignment
+compile_verilog_fail_error E7Uninit.bsv P0040
+
+# "let" only shadows inside a block (P0102), "=" escapes the block
+compile_verilog_pass_warning E14Let.bsv P0102
+if { $vtest == 1 } {
+    find_regexp mkLet.v {assign o1 = 8'd0 ;}
+    find_regexp mkLet.v {assign o2 = 8'd7 ;}
+}
+
+# A second "let" of the same name in one scope
+compile_verilog_fail_error E14bLet.bsv T0011
+
+# Assignments recorded with Maybe at elaboration:
+# duplicate assignment (error), normal, missing assignment (warning)
+compile_verilog_fail_error E15Dup.bsv S0015 1 {} {-D DUPN=3}
+erase E15Dup.bo
+compile_verilog_pass E15Dup.bsv {} {-D DUPN=2}
+if { $vtest == 1 } {
+    find_regexp mkDup.v {assign co_x = 16'd256 ;}
+}
+erase E15Dup.bo
+erase mkDup.v
+compile_verilog_pass_warning E15Dup.bsv S0015 1 {} {-D DUPN=1}
+
+# Variable "=" re-assignment: the last one wins and a runtime
+# condition becomes a mux
+compile_verilog_pass E16LastWins.bsv
+if { $vtest == 1 } {
+    find_regexp mkLastWins.v {assign o = en \? b : 8'h55 ;}
+}

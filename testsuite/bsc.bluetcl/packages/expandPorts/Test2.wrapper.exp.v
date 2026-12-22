@@ -110,15 +110,15 @@ module mkTest2_expanded (
   //   ready  => RDY_method7            1   Bit#(1)
   //   result => method7               36   {Vector::Vector#(3, Test2::TS)}
   output  RDY_method7;
-  output  [ 3 : 0 ] method7_0_a;  // method7[35:32]
-  output  [ 3 : 0 ] method7_0_b;  // method7[31:28]
-  output  [ 3 : 0 ] method7_0_c;  // method7[27:24]
+  output  [ 3 : 0 ] method7_0_a;  // method7[11:8]
+  output  [ 3 : 0 ] method7_0_b;  // method7[7:4]
+  output  [ 3 : 0 ] method7_0_c;  // method7[3:0]
   output  [ 3 : 0 ] method7_1_a;  // method7[23:20]
   output  [ 3 : 0 ] method7_1_b;  // method7[19:16]
   output  [ 3 : 0 ] method7_1_c;  // method7[15:12]
-  output  [ 3 : 0 ] method7_2_a;  // method7[11:8]
-  output  [ 3 : 0 ] method7_2_b;  // method7[7:4]
-  output  [ 3 : 0 ] method7_2_c;  // method7[3:0]
+  output  [ 3 : 0 ] method7_2_a;  // method7[35:32]
+  output  [ 3 : 0 ] method7_2_b;  // method7[31:28]
+  output  [ 3 : 0 ] method7_2_c;  // method7[27:24]
 
   // ====================
   // Method = method8
@@ -152,15 +152,15 @@ module mkTest2_expanded (
   wire   RDY_method6;
   wire   [ 31 : 0 ] method6;
   wire   RDY_method7;
-  wire   [ 3 : 0 ] method7_0_a;  // method7[35:32]
-  wire   [ 3 : 0 ] method7_0_b;  // method7[31:28]
-  wire   [ 3 : 0 ] method7_0_c;  // method7[27:24]
+  wire   [ 3 : 0 ] method7_0_a;  // method7[11:8]
+  wire   [ 3 : 0 ] method7_0_b;  // method7[7:4]
+  wire   [ 3 : 0 ] method7_0_c;  // method7[3:0]
   wire   [ 3 : 0 ] method7_1_a;  // method7[23:20]
   wire   [ 3 : 0 ] method7_1_b;  // method7[19:16]
   wire   [ 3 : 0 ] method7_1_c;  // method7[15:12]
-  wire   [ 3 : 0 ] method7_2_a;  // method7[11:8]
-  wire   [ 3 : 0 ] method7_2_b;  // method7[7:4]
-  wire   [ 3 : 0 ] method7_2_c;  // method7[3:0]
+  wire   [ 3 : 0 ] method7_2_a;  // method7[35:32]
+  wire   [ 3 : 0 ] method7_2_b;  // method7[31:28]
+  wire   [ 3 : 0 ] method7_2_c;  // method7[27:24]
   wire   RDY_method8;
   wire   [ 3 : 0 ] method8;
   wire   RDY_method9;
@@ -190,7 +190,7 @@ module mkTest2_expanded (
    .method6( method6 ),
    .method6_in1( { method6_in1_a,method6_in1_b,method6_in1_c } ),
    .RDY_method7( RDY_method7 ),
-   .method7( { method7_0_a,method7_0_b,method7_0_c,method7_1_a,method7_1_b,method7_1_c,method7_2_a,method7_2_b,method7_2_c } ),
+   .method7( { method7_2_a,method7_2_b,method7_2_c,method7_1_a,method7_1_b,method7_1_c,method7_0_a,method7_0_b,method7_0_c } ),
    .RDY_method8( RDY_method8 ),
    .EN_method8( EN_method8 ),
    .method8( method8 ),

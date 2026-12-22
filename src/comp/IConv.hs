@@ -1,7 +1,7 @@
 {-# LANGUAGE RankNTypes, ScopedTypeVariables, PatternGuards #-}
 module IConv(
              iConvPackage, iConvT, iConvExpr, iConvSc, iConvDef,
-             lookupSelType
+             lookupSelType, iConvField
             ) where
 
 import Data.List(union, findIndex)
@@ -41,7 +41,8 @@ import ISyntaxSubst
 import ISyntaxUtil
 import Undefined
 import Prim
-import Pragma(CSchedulePragma, Pragma(..))
+import Pragma(CSchedulePragma, Pragma(..), PProp(..))
+import SpecKey (bodyId)
 import IConvLet(docycles, reorderDs, unpoly)
 
 -- import Debug.Trace
@@ -55,8 +56,25 @@ type Env a = M.Map Id (IExpr a)
 iConvPackage :: ErrorHandle -> Flags -> SymTab ->
                CATFCache -> CPackage -> IO (IPackage a)
 iConvPackage errh flags r ctypeATFCache (CPackage pi _ _ _ _ ds _) =
-    return (IPackage pi [] ps ds' itypeATFCache)
-  where ds' = concatMap (iConvD errh flags pi r env pvs) ds
+    return (IPackage pi [] (map resolve ps) ds' itypeATFCache)
+  where raw = concatMap (iConvD errh flags pi r env pvs) ds
+        ds' = concatMap entry raw
+        -- A public entry remains recognizable under higher-order calls,
+        -- simplification, recursive references and .bo serialization.
+        -- The private body is expanded only after the actuals are known.
+        templates = S.fromList [i | Pproperties i props <- ps, PPNativeModule {} <- props]
+        -- The private body of an alias applies the private body of its
+        -- target, so the alias is that configuration rather than a wrapper.
+        aliases = M.fromList [(i,t) | Pproperties i props <- ps, PPNativeAlias t <- props]
+        targets = M.fromList [(i, aliasTarget t e) | IDef i _ e _ <- raw, Just t <- [M.lookup i aliases]]
+        entry d@(IDef i t e props)
+          | S.member i templates =
+              [IDef i t (ICon i (ICPrim t PrimNativeInstance)) props,
+               IDef (bodyId i) t (maybe e (\j -> inlineTarget j e) (M.lookup i targets)) props]
+          | otherwise = [d]
+        resolve (Pproperties i props) | Just j <- M.lookup i targets =
+            Pproperties i [case p of { PPNativeAlias _ -> PPNativeAlias j; _ -> p } | p <- props]
+        resolve p = p
         env = M.fromList ([(i, ICon i (ICDef t e)) | IDef i t e _ <- ds'])
         pvs = map IVar tmpVarIds
         ps = [ qualP p | CPragma p <- ds ]
@@ -66,6 +84,28 @@ iConvPackage errh flags r ctypeATFCache (CPackage pi _ _ _ _ ds _) =
         itypeATFCache = M.mapKeys (\(i, ts) -> (i, map convT ts))
                                   (M.map convT ctypeATFCache)
 
+
+-- The type checker has resolved the target of an alias. Find it.
+aliasTarget :: Id -> IExpr a -> Id
+aliasTarget t e = case S.toList (S.fromList (refs e)) of
+    [j] -> j
+    js -> internalError ("IConv.aliasTarget: " ++ show (t, js))
+  where
+    refs (ILam _ _ b) = refs b
+    refs (ILAM _ _ b) = refs b
+    refs (IAps f _ es) = concatMap refs (f:es)
+    refs (ICon j (ICDef {})) | qualEq j t = [j]
+    refs _ = []
+
+-- Fixup links the private body by its name.
+inlineTarget :: Id -> IExpr a -> IExpr a
+inlineTarget j = go
+  where
+    go (ILam i t b) = ILam i t (go b)
+    go (ILAM i k b) = ILAM i k (go b)
+    go (IAps f ts es) = IAps (go f) ts (map go es)
+    go (ICon i c@(ICDef {})) | i == j = ICon (bodyId i) c
+    go e = e
 
 iConvDef :: ErrorHandle -> Flags -> SymTab -> IPackage a -> CDefn -> IDef a
 iConvDef errh flags r (IPackage pi _ _ ds _) def =

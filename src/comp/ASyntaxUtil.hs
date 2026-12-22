@@ -4,7 +4,6 @@ import ASyntax
 
 import ErrorUtil(internalError)
 
-import qualified Data.Set as S
 import qualified Data.Map as M
 import Prim
 import PPrint
@@ -706,27 +705,20 @@ aIdFnToAActionFn fn (ATaskAction aid fun isC cookie args temp ty isA) =
 
 -- topological sorting of ADefs
 tsortADefs :: [ADef] -> [ADef]
-tsortADefs ds =
---    trace ("tsortADefs enter " ++ show (length ds)) $
-    -- ds_ids are the AIds from the input ADefs
-    -- s is a OrdSet of AId from the input ADefs
-    let
-        ds_ids = (map adef_objid ds)
-        s = S.fromList ds_ids
-    -- g is a list of (AId, [AIds used by that ADef which are in 's'
-    --   drop all other AIds (mostly AVars)
---        g = [(i, filter (`S.member` s) (aVars e)) | ADef i _ e <- ds ]
-        g = zip ds_ids (map ((filter (`S.member` s)) . aVars . adef_expr) ds)
-    -- tsort returns Left if there is a loop, Right if sorted
-    in  case tsort g of
+tsortADefs = tsortADefsBy id
+
+-- The key must distinguish all definition IDs. It decides the tie
+-- order among nodes whose dependencies have already been emitted.
+tsortADefsBy :: (Ord k, PPrint k) => (Id -> k) -> [ADef] -> [ADef]
+tsortADefsBy key ds =
+    let nodes = [(key (adef_objid d), d) | d <- ds]
+        table = M.fromList nodes
+        -- Ignore dependencies on inputs and other non-definition IDs.
+        deps d = filter (`M.member` table) (map key (aVars (adef_expr d)))
+        graph = [(i,deps d) | (i,d) <- nodes]
+    in case tsort graph of
         Left is -> internalError ("tsortADefs: cyclic " ++ ppReadable is ++ ppReadable ds)
-        Right is -> --trace ("tsortADefs exit " ++ show (length is)) $
-    -- m is OrdMap of (AId of ADef, ADef) from input ADefs
-            let m = M.fromList (zip ds_ids ds)
-    -- get i is OrdMap lookup giving ADef in m from AId
-                get i = case M.lookup i m of Just d -> d; Nothing -> internalError "tsortADefs: get"
-    -- return ADefs in tsort-ed order removing AIds.
-            in  map get is
+        Right is -> map (table M.!) is
 
 -- ---------------
 

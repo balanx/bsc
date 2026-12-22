@@ -207,9 +207,17 @@ putInDir (Just d) name suf = d ++ "/" ++ baseName (dropSuf name) ++ "." ++ suf
 
 -----
 
-commentC, commentV :: [String] -> String
+commentC :: [String] -> String
 commentC ls = unlines (["/*"] ++ map (" * " ++) ls ++ [" */"])
-commentV ls = unlines (["//"] ++ map ("// " ++) ls ++ ["//"])
+
+-- Keep the compiler version and timestamp outside the deterministic
+-- body. Changes in BVI paths, ports or schedule comments are significant.
+commentV :: [String] -> [String] -> (String, String)
+commentV blurb details =
+    (unlines ("//" : map line blurb), unlines (map line details ++ ["//"]))
+  where
+    line "" = "//"
+    line s = "// " ++ s
 
 -----
 

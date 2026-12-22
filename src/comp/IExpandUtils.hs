@@ -6,7 +6,7 @@ module IExpandUtils(
         pAtom, pIf, pSel, normPConj,
         unsafeDerefHeap, HeapCell(..), uniqueStateName, newStateNo, getStateNo,
         HExpr, HeapData(..), HClock, HReset, HInout, HStateVar, HRules, HWireSet, HDef, HRule, HEFace,
-        runG, G, GOutput(..),
+        runG, G, GOutput(..), NativeTemplates, NativeService(..), NativeRequest(..), NativeImplementation(..), getNativeService,
         errG, errsG, deferErrors, eWarning, eWarnings, getElabProgressContext,
         eNoNF, addRules,
         pushTopModuleSchedNameScope, pushModuleSchedNameScope,
@@ -17,6 +17,8 @@ module IExpandUtils(
         setIfcSchedNameScopeProgress, IfcElabProgress(..),
         addSubmodComments, {-getSubmodComments,-}
         addPort, getPortWires, savePortType,
+        NativePort(..), PortUse(..), newNativePort, getNativePort, setNativePort,
+        allNativePorts, instancePortName, fuseBits,
         saveRules, getSavedRules, clearSavedRules, replaceSavedRules,
         setBackendSpecific, cacheDef, lookupCExprCache, insertCExprCache,
         addStateVar, step, updHeap, getHeap, {- filterHeapPtrs, -}
@@ -46,7 +48,7 @@ module IExpandUtils(
         makeDomainToBoundaryIdsMap, getDomainToBoundaryIdsMap,
         findBoundaryClock, isClockAncestor,
         isPrimType, isParamOnlyType,
-        HeapPointer, unheap, unheapU, shallowUnheap, unheapAll,
+        HeapPointer, unheap, unheapU, shallowUnheap, unheapAll, unheapDictionary,
         toHeap, toHeapCon, toHeapWHNFCon,
         toHeapWHNF,
         realPrimOp,
@@ -86,7 +88,10 @@ import PFPrint
 import Flags
 import Error(internalError, EMsg, ErrMsg(..), ErrorHandle, MsgContext,
              bsError, bsWarning, bsErrorWithContext, bsWarningWithContext,
-             bsErrorWithContextNoExit, exitFail, closeOpenHandles)
+             bsErrorWithContextNoExit, exitFail, handleScope)
+import SpecKey (SpecKey)
+import qualified PortBoundary as PB
+import qualified Control.Exception as CE
 import Position
 import SymTab(SymTab, getIfcFlatMethodNames)
 import PreStrings(s_unnamed)
@@ -112,7 +117,8 @@ import IOUtil(progArgs)
 import ISyntaxXRef(mapIExprPosition2)
 import IStateLoc(IStateLoc, IStateLocPathComponent(..), StateLocMap,
                  newIStateLocTop, hasIgnore, isAddRules, isLoop, extendStateLocMap,
-                 stateLocToPrefix, createSuffixedId,  hasHide, hasHideAll, stateLocToHierName)
+                 stateLocToId, stateLocToPrefix, createSuffixedId,  hasHide, hasHideAll, stateLocToHierName,
+                 stateLocPortStorage)
 
 {- DEBUGGING AIDS
 import Util(getEnvDef,traces)
@@ -477,6 +483,43 @@ type HRule = IRule HeapData
 type HDef = IDef HeapData
 type HEFace = IEFace HeapData
 
+-- Only closed values cross the boundary between independent evaluator
+-- heaps. The request abstracts over clock/reset ports. The response is
+-- a reusable module expression applied to each instance's actual wires.
+data NativeRequest = NativeRequest {
+    nrKey :: SpecKey,
+    nrInstance :: String,
+    nrInterface :: IType,
+    nrWires :: [(Id,IType)],
+    nrBody :: HExpr,
+    nrInstances :: [String],
+    nrPragmas :: [PProp],
+    nrPosition :: Position     -- of the instance
+    }
+
+-- The two parameter lists contain type formals and value formals, in
+-- declaration order.
+type NativeTemplates = M.Map Id ([Id],[Id],[PProp])
+
+data NativeImplementation = WrappedModule HExpr
+                          | NativeModule PB.Boundary VModInfo
+
+data NativeService = NativeService {
+    nsTemplates :: NativeTemplates,
+    nsBaseDict :: Maybe (Id,IType),
+    nsPath :: [String],
+    -- the key and the instance of a specialization being elaborated
+    nsContext :: Maybe (String,Position),
+    -- the final name of the module being elaborated, decided if necessary
+    nsModuleName :: Maybe (IO String),
+    -- (* setModuleName *) in the body of the module being elaborated
+    nsSetModuleName :: Position -> String -> IO (),
+    nsSpecialize :: NativeRequest -> IO NativeImplementation
+    }
+
+getNativeService :: G NativeService
+getNativeService = gets (nativeService . ro)
+
 type RulesBlobs = [(Bool, (HClock, HReset), IStateLoc, HPred, HExpr)]
 
 -- G is the main evaluator monad
@@ -492,6 +535,7 @@ unsafeDerefHeap (HeapData ref) = unsafePerformIO (readIORef ref)
 
 -- read-only evaluator state
 data GStateRO = GStateRO {
+        nativeService :: NativeService,
         errHandle :: !ErrorHandle,
         symtab :: !SymTab,
         -- lazy because computing the defenv may be expensive and (often) unnecessary
@@ -502,6 +546,27 @@ data GStateRO = GStateRO {
         flags :: !Flags
         }
 
+-- Allocated once per elaborated sink.  In particular, copies of an
+-- interface value must refer to the same entry, even across module scopes.
+data PortUse = LocalSink
+             | LocalInput
+             | ExternalPort
+             | InstanceInput IStateLoc HReset HExpr
+             | InstanceOutput Bool
+
+data NativePort = NativePort {
+        npUse :: PortUse,
+        npName :: String,
+        npPos :: Position,
+        npWidth :: Integer,
+        npClock :: HClock,
+        npBits :: HExpr,
+        npDriven :: !Integer,
+        npWrites :: [(Integer, Position, String)],
+        -- some read saw undriven bits (see IExpandPorts.readValue)
+        npPending :: Bool
+        }
+
 -- full evaluator state
 data GState = GState {
         stepNo       :: !Integer, -- evaluation step
@@ -509,6 +574,7 @@ data GState = GState {
         profilingMap :: !(M.Map Id (M.Map Position Int)), -- map from definitions to number of entries for profiling
 
         stateNo      :: !Int, -- unique number for state variables
+        nativePorts  :: !(M.Map Integer NativePort),
 
         -- Stores the pair "(x, next unique number to start with)".
         -- When "x" is instantiated a second time, to be named "x_1",
@@ -588,6 +654,9 @@ data GState = GState {
 
         -- cache partially-evaluated top-level definitions
         defCache :: !(M.Map Id HExpr),
+        -- Save the selected instance expression, before forcing a shared
+        -- dictionary can discard its defining package.
+        dictOrigins :: !(M.Map HeapPointer HExpr),
 
         -- cache dynamically evaluated CSyntax expressions
         cexprCache :: !(M.Map (CExpr, IType) HExpr),
@@ -604,13 +673,14 @@ data GState = GState {
         atfCache :: !IATFCache
         }
 
-initGState :: ErrorHandle -> Flags ->
+initGState :: NativeService -> ErrorHandle -> Flags ->
               SymTab -> M.Map Id HExpr ->
               IATFCache ->
               Id -> Bool -> [PProp] ->
               GState
-initGState errh flags symt alldefs atf_cache defId is_noinlined_func pps =
-    let gsro = GStateRO { errHandle = errh,
+initGState service errh flags symt alldefs atf_cache defId is_noinlined_func pps =
+    let gsro = GStateRO { nativeService = service,
+                          errHandle = errh,
                           symtab = symt,
                           checkMaxStep = redStepsMaxIntervals flags /= 0,
                           maxStep = redSteps flags,
@@ -621,6 +691,7 @@ initGState errh flags symt alldefs atf_cache defId is_noinlined_func pps =
         gs = GState { stepNo = 0,
                       nextWarnStep = redStepsWarnInterval flags,
                       stateNo = 0,
+                      nativePorts = M.empty,
                       stateNameMap = M.empty,
                       stateLocMap = M.empty,
                       commentsMap = M.empty,
@@ -657,6 +728,7 @@ initGState errh flags symt alldefs atf_cache defId is_noinlined_func pps =
                       port_wires = M.empty,
                       backend_specific = False,
                       defCache = M.empty,
+                      dictOrigins = M.empty,
                       cexprCache = M.empty,
                       savedRules = [],
                       badEvaluation = False,
@@ -679,20 +751,20 @@ data GOutput a = GOutput { go_clock_domains :: [(ClockDomain, [HClock])],
                            go_backend_specific :: Bool,
                            go_ffcallNo :: Int,
                            go_atfCache :: IATFCache,
+                           go_native_ports :: M.Map Integer NativePort,
                            goutput :: a }
 
-runG :: ErrorHandle -> Flags ->
+runG :: NativeService -> ErrorHandle -> Flags ->
         SymTab -> M.Map Id HExpr ->
         IATFCache ->
         Id -> Bool -> [PProp] -> G a ->
         IO (GOutput a)
-runG errh flags symt alldefs atf_cache defId is_noinlined_func pps gFn =
-  do let gs = initGState errh flags symt alldefs atf_cache defId is_noinlined_func pps
-     (retval, gs') <- runStateT gFn gs
+runG service errh flags symt alldefs atf_cache defId is_noinlined_func pps gFn =
+  do let gs = initGState service errh flags symt alldefs atf_cache defId is_noinlined_func pps
+     close <- handleScope errh
+     (retval, gs') <- runStateT gFn gs `CE.finally` close
      -- convert the relevant info in the final GState into the GOutput
      do
-         -- if any file handles were not closed, close them now
-         closeOpenHandles errh
          -- this can produce warnings
          vresetinfo <- make_vresetinfo errh
                                        (in_reset_info gs')
@@ -736,6 +808,7 @@ runG errh flags symt alldefs atf_cache defId is_noinlined_func pps gFn =
                      go_backend_specific = backend_specific gs',
                      go_ffcallNo = ffcallNo gs',
                      go_atfCache = atfCache gs',
+                     go_native_ports = nativePorts gs',
                      goutput = retval
                     })
 
@@ -1015,11 +1088,12 @@ incrSNFIgnoreCount _ = internalError ("incrSNFIgnoreCount")
 
 
 -- create the initial scope, in which only the top methods are visible
-pushTopModuleSchedNameScope :: IType -> G ()
-pushTopModuleSchedNameScope t = do
+pushTopModuleSchedNameScope :: Maybe PB.Boundary -> IType -> G ()
+pushTopModuleSchedNameScope boundary t = do
   symt <- getSymTab
-  let ifcName = iGetIfcName $ iGetModIfcType t
-      methNames = getIfcFlatMethodNames symt ifcName
+  let methNames = case boundary of
+          Just b -> map PB.pinName (PB.pins b)
+          Nothing -> getIfcFlatMethodNames symt (iGetIfcName (iGetModIfcType t))
       -- use True to indicate that these are top-level methods
       newNameMap = M.fromList [ (m, SNI_Method True) | m <- methNames ]
       newFrame = SchedNameFrame [] 0 newNameMap Nothing
@@ -2145,6 +2219,41 @@ chkIfcPortNames errh args ifcs (ClockInfo ci co _ _) (ResetInfo ri ro) =
 
 -- ---------------
 
+-- Concatenate two packed spans, low bits first.
+fuseBits :: (Integer, HExpr) -> (Integer, HExpr) -> (Integer, HExpr)
+fuseBits (lo, x) (hi, y) =
+    (lo + hi, IAps icPrimConcat [ITNum hi,ITNum lo,ITNum (lo + hi)] [y,x])
+
+instancePortName :: IStateLoc -> String -> String
+-- The root level (e.g. the body of an alias) has no instance name.
+instancePortName ns field =
+  let i = stateLocToId ns
+      inst = getIdBaseString i
+  in if null inst || i == stateLocToId [] then field else inst ++ "." ++ field
+
+allNativePorts :: G [(Integer,NativePort)]
+allNativePorts = gets (M.toAscList . nativePorts)
+
+newNativePort :: PortUse -> String -> Position -> Integer -> HClock -> HExpr -> G Integer
+newNativePort use name pos n clk bits = do
+    let driven = case use of LocalInput -> 2^n - 1
+                             _ -> 0
+        port = NativePort use name pos n clk bits driven [] False
+    key <- gets (toInteger . M.size . nativePorts)
+    setNativePort key port
+    return key
+
+getNativePort :: Integer -> G NativePort
+getNativePort key = do
+    port <- gets (M.lookup key . nativePorts)
+    case port of
+        Just ref -> return ref
+        Nothing -> internalError ("Native port " ++ show key ++ " has no elaborated instance")
+
+setNativePort :: Integer -> NativePort -> G ()
+setNativePort key port =
+    modify (\s -> s { nativePorts = M.insert key port (nativePorts s) })
+
 {-# INLINE newStateNo #-}
 newStateNo :: G Int
 newStateNo = do s <- get
@@ -2326,11 +2435,15 @@ getElabProgressContext = do
                    else (finalName : convLocs parent_ns)
            loc_ids = convLocs ns
            top_id = mod_def_id s
-           ppLocId i =
-               s2par("During elaboration of " ++
-                     quote (getIdBaseString i) ++
-                     addPos (getPosition i) ++ ".")
-       return (vcat (modprog : map ppLocId (loc_ids ++ [top_id])))
+           ppLoc name pos =
+               s2par("During elaboration of " ++ quote name ++ addPos pos ++ ".")
+           ppLocId i = ppLoc (getIdBaseString i) (getPosition i)
+       -- A specialization is identified by its key and instance.
+       service <- getNativeService
+       let top = case nsContext service of
+                   Just (key,pos) -> ppLoc key pos
+                   Nothing -> ppLocId top_id
+       return (vcat (modprog : map ppLocId loc_ids ++ [top]))
     _ -> internalError ("getElabProgressContext: " ++ ppReadable scope)
 
 -- #############################################################################
@@ -2498,6 +2611,7 @@ addHeapUnev tag t e cell_name_orig = do
  cell_name <- improveCellName e cell_name_orig
  let newcell = (HUnev { hc_hexpr = e, hc_name = cell_name })
  (p, r) <- addHeapCell tag newcell
+ rememberDictionary t p e
  -- trace_hcell p e
  let poss = S.singleton $ getIExprPosition e
  let result = mkIRefT t p poss r
@@ -2795,19 +2909,41 @@ unheapUH heap p =
             Just (HNF   e) -> (pExprToHExpr e)
 -}
 
+rememberDictionary :: IType -> HeapPointer -> HExpr -> G ()
+rememberDictionary t p e
+  | Just (TIstruct SClass _) <- getITypeSort t = do
+      active <- not . M.null . nsTemplates <$> getNativeService
+      when active $ modify (\s -> s {dictOrigins = M.insert p e (dictOrigins s)})
+  | otherwise = return ()
+
+-- Recover the original expression recursively, including dictionaries
+-- passed through a polymorphic intermediate module. Its ICDef nodes are
+-- rebound in the new package, just like all other references.
+unheapDictionary :: HExpr -> G HExpr
+unheapDictionary = unheapWith original
+  where
+    original e@(IRefT _ p _ _) = do
+      saved <- gets (M.lookup p . dictOrigins)
+      maybe (unheapU e) return saved
+    original e = return e
+
 unheapAll :: HExpr -> G HExpr
-unheapAll e = do
-    e' <- unheapU e
+unheapAll = unheapWith unheapU
+
+unheapWith :: (HExpr -> G HExpr) -> HExpr -> G HExpr
+unheapWith lookupRef e = do
+    let go = unheapWith lookupRef
+    e' <- lookupRef e
     case e' of
-        ILam i t e -> do e' <- unheapAll e; return (ILam i t e')
-        IAps f ts es -> do f' <- unheapAll f; es' <- mapM unheapAll es; return (IAps f' ts es')
-        ILAM i t e -> do e' <- unheapAll e; return (ILAM i t e')
+        ILam i t e -> do e' <- go e; return (ILam i t e')
+        IAps f ts es -> do f' <- go f; es' <- mapM go es; return (IAps f' ts es')
+        ILAM i t e -> do e' <- go e; return (ILAM i t e')
         ICon i (ICLazyArray arr_t arr u) -> do
             let elem_ty = case arr_t of
                             (ITAp c t) | (c == itPrimArray) -> t
                             _ -> internalError ("unheapAll: array type")
                 mapFn (ArrayCell ptr ref) = do
-                    unheapAll (IRefT elem_ty ptr S.empty ref)
+                    go (IRefT elem_ty ptr S.empty ref)
             es <- mapM mapFn (Array.elems arr)
             let ic = case icPrimBuildArray (length es) of
                        (ICon _ ci) -> ICon i ci
@@ -2901,8 +3037,10 @@ inferName expr@(IAps (ICon _ (ICPrim { primOp = PrimSelect })) [ITNum bit_size, 
 -- register read sugar
 inferName expr@(IAps (ICon con_name (ICSel {})) [_] [object])
     | con_name == idPreludeRead = inferName object
--- state instances
-inferName expr@(ICon inst_name (ICStateVar {})) = return (Just inst_name)
+-- state instances, except that the wire or register of a native port
+-- is named by the port
+inferName expr@(ICon inst_name (ICStateVar { iVar = sv })) =
+    return (Just (maybe inst_name (mkId (getPosition inst_name)) (stateLocPortStorage (isv_isloc sv))))
 inferName _ = return Nothing
 
 unCacheableType :: IType -> Bool
@@ -2929,6 +3067,9 @@ cacheDef i t e = do
                   s <- get
                   let m' = M.insert i e' m
                   put (s { defCache = m' })
+                  case e' of
+                    IRefT _ ptr _ _ -> rememberDictionary t ptr (ICon i (ICDef t e))
+                    _ -> return ()
                   when doTraceDefCache $
                     traceM ("cache miss: " ++ ppReadable (i, t))
                   return e'

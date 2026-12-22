@@ -1,0 +1,195 @@
+source [file join [absolute $srcdir] $subdir .. native_sim.tcl]
+
+foreach package {PortProtocol PortChildren PortOld} {
+    compile_verilog_pass_no_warning $package.bsv
+}
+compile_verilog_pass_no_warning Composite.bsv mkChain \
+    {-g mkSelectStream -g mkGeneric -g mkNested -g mkAlias -g mkSlots -g mkMany -g mkBits \
+     -g mkPartial -g mkRebind -g mkRepeated -g mkBridgeGroup -g mkGuardedRead}
+compile_verilog_pass_no_warning CompositeInline.bsv mkInline
+compile_verilog_pass_no_warning CompositeParent.bsv mkOldParent {-g mkParent}
+if {$vtest} {
+    find_regexp_fail mkChain.v {RST_N|EN_|RDY_}
+    find_regexp mkChain.v {assign b\$si_x = a\$so_x}
+    find_regexp mkChain.v {assign b\$so_ready = c\$si_ready}
+    set pass [spec_name {PortChildren::mkPass|t=Prelude::Bit#(8)}]
+    set slice [spec_name {PortChildren::mkSlice|ifc=PortProtocol::Link#(Prelude::Bit#(8))}]
+    set vec [spec_name {Composite::mkVec|t=PortProtocol::Shell#(PortProtocol::Shell#(PortProtocol::ByteIn))}]
+    find_regexp mkChain.vlist "^$pass\\.v\$"
+    find_n_regexp mkGeneric.v "$slice \[ab\]\\(" 2
+    find_n_regexp mkGeneric.vlist "^$slice\\.v\$" 1
+    find_regexp mkRepeated.vlist "^$vec\\.v\$"
+    find_regexp mkNested.v {input +\[7 : 0\] a_dataIn_0_1_x}
+    find_regexp mkNested.v {output +\[3 : 0\] a_control_x}
+    find_regexp mkNested.v {assign a_dataIn_1_0_ready = b_dataIn_1_0_ready}
+    find_regexp mkNested.v {assign b_dataIn_1_1_valid = a_dataIn_1_1_valid}
+    find_regexp mkNested.v {assign a_control_x = b_control_x}
+    find_regexp mkNested.v {assign b_control_ready = a_control_ready}
+    find_regexp_fail mkInline.vlist {mkDriver|mkOther}
+    find_regexp mkBridgeGroup.v {assign si_ready = u\$si_ready}
+    find_regexp mkParent.v {assign u\$d = x}
+}
+native_sim CompositeTB {mkChain mkSelectStream mkGeneric mkAlias mkBits mkRebind mkSlots mkMany
+                        mkPartial mkRepeated mkInline mkOldParent mkParent mkGuardedRead}
+
+# A single dynamic drive covers every candidate. Aliases of the same
+# physical port are coalesced before checking for duplicate drivers.
+foreach variant {DYNAMIC {DYNAMIC -D SWAP} {DYNAMIC -D ALIAS} REPLICATE} {
+    erase mkBad.v
+    compile_verilog_pass CompositeErrors.bsv mkBad "-D $variant"
+}
+
+compile_verilog_pass_no_warning CompositeInference.bsv mkInferChain \
+    {-g mkInferWords -g mkInferSibling -g mkOwnRoot -g mkEmptyGroups -g mkForwardRoot -g mkLegacyData}
+if {$vtest} {
+    set words [spec_name {CompositeInference::mkWords|n=2|w=7}]
+    find_n_regexp mkInferWords.v "$words \[uv\]\\(" 2
+    find_regexp mkInferSibling.v {assign v\$up_x = u\$down_x}
+    find_regexp mkLegacyData.v {assign y = x}
+}
+native_sim CompositeInferenceTB {mkInferChain mkInferWords mkOwnRoot mkEmptyGroups mkForwardRoot}
+
+compile_verilog_pass_no_warning CompositeDomains.bsv mkDomainParent
+if {$vtest} {
+    set box [spec_name {CompositeDomains::mkLaneBox|limit=4}]
+    find_n_regexp mkDomainParent.vlist "^$box\\.v\$" 1
+    find_regexp mkDomainParent.v "$box a\\(\\.CLK_c2\\(CLK_c2\\)"
+    find_regexp mkDomainParent.v "$box b\\(\\.CLK_c2\\(CLK\\)"
+    find_regexp mkDomainParent.v {\.RST_N_r2\(RST_N\)}
+    find_regexp $box.v {input +\[7 : 0\] up_1_x}
+    find_regexp $box.v {output +\[7 : 0\] down_1_x}
+    find_regexp_fail $box.v {(RDY_|EN_)(up|down)_}
+}
+native_sim CompositeDomainsTB mkDomainParent
+
+compile_verilog_pass_no_warning CompositeStream.bsv mkElastic
+if {$vtest} {
+    set buffer [spec_name {CompositeStream::mkBuffer|t=Prelude::Bit#(8)}]
+    find_n_regexp mkElastic.vlist "^$buffer\\.v\$" 1
+    find_n_regexp mkElastic.v "$buffer \[ab\]\\(" 2
+}
+native_sim CompositeStreamTB mkElastic
+test_c_only_bsv_multi_options CompositeStreamRun mkStreamRun {} {-u -bug-icheck}
+
+compile_verilog_pass_no_warning CompositeConnect.bsv mkConnect
+erase CompositeConnect.bo
+compile_verilog_pass_no_warning CompositeConnect.bsv mkConnect {-D LOCAL}
+
+compile_verilog_pass_warning CompositeWarnings.bsv G0131 2 mkWarn {-unspecified-to 1}
+if {$vtest} {
+    find_regexp CompositeWarnings.bsv.bsc-vcomp-out {n\.p\.x}
+    find_regexp CompositeWarnings.bsv.bsc-vcomp-out {n\.pair\.b\[7:4\]}
+    find_regexp mkWarn.v {assign n_p_x = 8'd0}
+    find_regexp mkWarn.v {assign n_pair_a = 8'hFF}
+    find_regexp mkWarn.v {assign n_pair_b = \{ 4'd0, x \}}
+}
+erase CompositeWarnings.bo
+compile_verilog_pass_warning CompositeWarnings.bsv G0134 1 mkUse {-warn-unread-instance-output}
+if {$vtest} {
+    find_regexp CompositeWarnings.bsv.bsc-vcomp-out {u\.b\.x}
+}
+
+# Check the offending path as well as the error category. Each case is
+# compiled separately to keep the first reported error unambiguous.
+foreach {variant code pattern} {
+    REG_FIELD                         P0225 {output reg}
+    METHOD                            T0159 {peek}
+    LEGACY_FIELD                      T0159 {Put}
+    SUB_FIELDS                        T0159 {ByteIn}
+    GENERIC_FIELD                     T0159 {Holder}
+    OLD_PROVIDER                      T0159 {ByteIn}
+    OLD_METHOD                        T0159 {expose}
+    {OLD_METHOD -D DECL_ONLY}         T0159 {expose}
+    {OLD_METHOD -D ARGS}              T0159 {expose}
+    {OLD_METHOD -D ACTION}            T0159 {expose}
+    {OLD_METHOD -D FLIPPED}           T0159 {expose}
+    OLD_RETURN                        T0159 {mkLegacyRead}
+    {OLD_RETURN -D NESTED}            T0159 {mkInner}
+    METHOD_PARAM                      T0159 {expose}
+    METHOD_POLY                       T0159 {identity}
+    {METHOD_POLY -D HELPER}           T0159 {identity}
+    OLD_NESTED                        T0159 {mkInner}
+    {OLD_NESTED -D GENERIC}           T0159 {mkInner}
+    MANUAL_ROOT                       T0159 {Composite port h}
+    EMPTY_GROUP                       T0162 {direction}
+    {EMPTY_GROUP -D PARAM}            T0162 {direction}
+    EMPTY_CHOICE                      T0162 {direction}
+    {EMPTY_CHOICE -D REVERSE}         T0162 {direction}
+    {EMPTY_CHOICE -D INDEX}           T0162 {direction}
+    EMPTY_ELEMENT                     T0162 {Incompatible interface types}
+    INFER_CONFLICT                    T0162 {u\.so\.x.*b\.x}
+    INFER_MISSING                     T0163 {Cannot infer type parameter t}
+    INFER_OWNER                       T0163 {Cannot infer type parameter ifc of instance w}
+    {INFER_OWNER -D VIA_FUNCTION}     T0163 {Cannot infer type parameter ifc of instance w}
+    OLD_GENERIC                       T0159 {mkLegacy}
+    {OLD_GENERIC -D OLD_VECTOR}       T0159 {mkLegacyVec}
+    {OLD_GENERIC -D OLD_HOLDER}       T0159 {mkLegacyMix}
+    MANUAL                            T0159 {src}
+    LEGACY_PORT                       T0159 {legacy interface type Put}
+    COLLISION                         T0161 {ci\[0\]\.x.*ci_0_x}
+    NOMINAL                           T0162 {Other}
+    WIDTH                             T0162 {si\.x.*so\.x}
+    LENGTH                            T0162 {Vector length}
+    {LENGTH -D ASSIGN}                T0162 {Vector length}
+    SAME_SIDE                         T0162 {direction}
+    WRONG                             T0162 {src\.x}
+    LOCAL                             T0162 {src\.x}
+    {LOCAL -D OVERLAP}                G0129 {dst\.x\[2:0\]}
+    {LOCAL -D GUARDED}                G0133 {dst\.x.*f\.first}
+    STREAM                            T0162 {so\.ready.*<>}
+    {STREAM -D CONNECT}               T0004 {mkConnection}
+    {STREAM -D CONNECT -D AUTO_CONNECT} T0032 {Connectable}
+    {STREAM -D DYNAMIC_IF}            G0132 {condition}
+    WIDE_INDEX                        T0162 {choices\[sel\]\.x}
+    {BANK -D BEFORE}                  G0129 {u\.ci\[1\]\.x\[3:0\]}
+    BANK                              G0129 {u\.ci\[1\]\.x\[3:0\]}
+    VECTOR_ALIAS                      G0129 {v\.d\.x}
+    ALIAS                             G0129 {u\.d\.x}
+} {
+    erase CompositeErrors.bo
+    set top mkBad
+    if {$variant in {REG_FIELD METHOD LEGACY_FIELD SUB_FIELDS {OLD_METHOD -D DECL_ONLY}}} { set top {} }
+    compile_verilog_fail_error CompositeErrors.bsv $code 1 $top "-D $variant"
+    if {$vtest} {
+        find_regexp CompositeErrors.bsv.bsc-vcomp-out $pattern
+        if {$code == "G0129"} {
+            find_regexp CompositeErrors.bsv.bsc-vcomp-out {Previous drive at "CompositeErrors.bsv"}
+        }
+    }
+}
+
+# Reads before the drivers see their final values; the undriven bits are zero.
+foreach variant {{LOCAL -D EARLY} READ_EDGE LOCAL_EDGE
+                 {BANK -D READ_HOLE} {BANK -D READ_WHOLE} HELPER INDEX RULE_READ GUARD} {
+    erase CompositeErrors.bo
+    erase mkBad.v
+    compile_verilog_pass CompositeErrors.bsv mkBad "-D $variant"
+}
+
+# The type is fixed by another connection, or the alias keeps the owner.
+foreach variant {{INFER_OWNER -D KNOWN} {INFER_OWNER -D VIA_FUNCTION -D KNOWN}
+                 {INFER_OWNER -D VIA_ALIAS}} {
+    erase CompositeErrors.bo
+    erase mkBad.v
+    compile_verilog_pass CompositeErrors.bsv mkBad "-D $variant"
+}
+
+foreach variant {OLD_METHOD OLD_RETURN {OLD_RETURN -D NESTED}} {
+    erase CompositeErrors.bo
+    compile_object_fail_error CompositeErrors.bsv T0159 1 mkBad "-D $variant"
+}
+
+# Flipped of a type that is not an interface of native ports (syntax.md 4.4).
+compile_verilog_pass_no_warning CompositeFlipped.bsv mkFlippedTop
+foreach {variant type} {
+    REG   {Reg#\(Bit#\(8\)\)}
+    FUN   {function Bit#\(8\)}
+    PLAIN {Bit#\(8\)\.}
+} {
+    erase CompositeFlipped.bo
+    compile_verilog_fail_error CompositeFlipped.bsv T0031 1 mkFlippedTop "-D $variant"
+    if {$vtest} {
+        find_regexp CompositeFlipped.bsv.bsc-vcomp-out "Flipped needs an interface of native ports, but the type is $type"
+        find_regexp_fail CompositeFlipped.bsv.bsc-vcomp-out {Flip__}
+    }
+}

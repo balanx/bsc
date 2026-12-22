@@ -1,4 +1,4 @@
-module AVeriQuirks (aVeriQuirks) where
+module AVeriQuirks (aVeriQuirks, aVeriQuirksStable) where
 
 import Data.List( tails, partition)
 import Data.Maybe(catMaybes)
@@ -99,6 +99,15 @@ addExpr t e = do
 
 
 -- Top Level  operations
+-- Reused RTL must number __q temporaries identically from source and
+-- from an imported .bo. Break dependency ties by spelling: the ordinary
+-- Id order depends on the order in which strings were interned.
+aVeriQuirksStable :: Flags -> ASPackage -> ASPackage
+aVeriQuirksStable flags pkg =
+    let spelling i = (getIdQualString i, getIdBaseString i)
+        values = tsortADefsBy spelling (aspkg_values pkg)
+    in aVeriQuirks flags (pkg {aspkg_values = values})
+
 -- Deal with various quirks in the Verilog syntax & semantics.
 aVeriQuirks :: Flags -> ASPackage -> ASPackage
 aVeriQuirks flags pkg =

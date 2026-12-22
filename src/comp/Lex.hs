@@ -23,7 +23,7 @@ data LexError = LexBadCharLit
               | LexBadLexChar Char
               | LexUntermComm Position
               | LexMissingNL
-              deriving(Eq)
+              deriving(Eq,Show)
 
 convLexErrorToErrMsg :: LexError -> ErrMsg
 convLexErrorToErrMsg (LexBadCharLit) = EBadCharLit
@@ -71,7 +71,7 @@ data LexItem =
         -- pseudo items
         | L_eof
         | L_error LexError
-        deriving (Eq)
+        deriving (Eq,Show)
 
 prLexItem :: LexItem -> String
 prLexItem (L_varid s) = getFString s

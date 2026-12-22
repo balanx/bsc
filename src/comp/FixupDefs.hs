@@ -1,4 +1,4 @@
-module FixupDefs(fixupDefs, updDef) where
+module FixupDefs(fixupDefs, fixUp, updDef) where
 
 import Data.List(nub)
 import qualified Data.Map as M

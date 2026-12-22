@@ -199,6 +199,7 @@ data PrimOp =
         | PrimGenC
         | PrimGenVerilog
         | PrimGenModuleName
+        | PrimSetModuleName
 
         -- elaboration-time file IO
         | PrimOpenFile
@@ -321,6 +322,33 @@ data PrimOp =
         | PrimGetParamName -- get the parameter name associated with the function value
 
         | PrimEQ3 -- === / Verilog case equality
+
+        -- Native port operations exist only during module elaboration.
+        | PrimPortNew
+        | PrimPortDrive
+        | PrimPortFinish
+        | PrimPortGuard
+        | PrimPortRead
+        | PrimPortWatch
+        | PrimPortExpose
+        | PrimPortOutput
+        | PrimPortInput
+        | PrimPortMask
+        | PrimPortIndexMask
+        | PrimPortSliceMask
+        | PrimPortParam
+        | PrimNativeInstance
+        | PrimPortGroup
+        | PrimPortLocalInput
+        | PrimPortConnect
+        | PrimPortConnectLeaf
+        | PrimPortLegacy
+        | PrimPortAbsent
+        | PrimPortCondition
+        | PrimPortAbsentUse
+        | PrimPortCast
+        -- Final value of undriven port bits, resolved after elaboration.
+        | PrimPortFinal
         deriving (Eq, Ord, Show, Enum, Bounded, Generic.Data, Generic.Typeable)
 
 -- Just some size, have to be coordinated with Prelude.bs
@@ -458,6 +486,7 @@ toPrim i = tp (getIdBaseString i)                -- XXXXX
         tp "primGenC" = PrimGenC
         tp "primGenVerilog" = PrimGenVerilog
         tp "primGenModuleName" = PrimGenModuleName
+        tp "primSetModuleName" = PrimSetModuleName
 
         tp "primOpenFile" = PrimOpenFile
         tp "primCloseHandle" = PrimCloseHandle
@@ -479,6 +508,29 @@ toPrim i = tp (getIdBaseString i)                -- XXXXX
         tp "primIsIfcType" = PrimIsIfcType
 
         tp "primSavePortType" = PrimSavePortType
+        tp "primPortGroup" = PrimPortGroup
+        tp "primPortLocalInput" = PrimPortLocalInput
+        tp "primPortConnect" = PrimPortConnect
+        tp "primPortConnectLeaf" = PrimPortConnectLeaf
+        tp "primPortLegacy" = PrimPortLegacy
+        tp "primPortAbsent" = PrimPortAbsent
+        tp "primPortCondition" = PrimPortCondition
+        tp "primPortAbsentUse" = PrimPortAbsentUse
+        tp "primPortCast" = PrimPortCast
+        tp "primPortFinal" = PrimPortFinal
+        tp "primPortNew" = PrimPortNew
+        tp "primPortDrive" = PrimPortDrive
+        tp "primPortFinish" = PrimPortFinish
+        tp "primPortGuard" = PrimPortGuard
+        tp "primPortRead" = PrimPortRead
+        tp "primPortWatch" = PrimPortWatch
+        tp "primPortExpose" = PrimPortExpose
+        tp "primPortOutput" = PrimPortOutput
+        tp "primPortInput" = PrimPortInput
+        tp "primPortMask" = PrimPortMask
+        tp "primPortIndexMask" = PrimPortIndexMask
+        tp "primPortSliceMask" = PrimPortSliceMask
+        tp "primPortParam" = PrimPortParam
 
         tp "primSeq" = PrimSeq
         tp "primSeqCond" = PrimSeqCond
@@ -775,6 +827,7 @@ instance NFData PrimOp where
     rnf PrimGenC = ()
     rnf PrimGenVerilog = ()
     rnf PrimGenModuleName = ()
+    rnf PrimSetModuleName = ()
     rnf PrimOpenFile = ()
     rnf PrimCloseHandle = ()
     rnf PrimHandleIsEOF = ()
@@ -873,6 +926,30 @@ instance NFData PrimOp where
     rnf PrimSetSelPosition = ()
     rnf PrimGetParamName = ()
     rnf PrimEQ3 = ()
+    rnf PrimPortNew = ()
+    rnf PrimPortDrive = ()
+    rnf PrimPortFinish = ()
+    rnf PrimPortGuard = ()
+    rnf PrimPortRead = ()
+    rnf PrimPortWatch = ()
+    rnf PrimPortExpose = ()
+    rnf PrimPortOutput = ()
+    rnf PrimPortInput = ()
+    rnf PrimPortMask = ()
+    rnf PrimPortIndexMask = ()
+    rnf PrimPortSliceMask = ()
+    rnf PrimPortParam = ()
+    rnf PrimNativeInstance = ()
+    rnf PrimPortGroup = ()
+    rnf PrimPortLocalInput = ()
+    rnf PrimPortConnect = ()
+    rnf PrimPortConnectLeaf = ()
+    rnf PrimPortLegacy = ()
+    rnf PrimPortAbsent = ()
+    rnf PrimPortCondition = ()
+    rnf PrimPortAbsentUse = ()
+    rnf PrimPortCast = ()
+    rnf PrimPortFinal = ()
 
 -----
 

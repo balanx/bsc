@@ -102,15 +102,15 @@
   //   result => method10              39   {Vector::Vector#(3, Test5::TS)}
   wire   RDY_method10;
   wire   [ 38 : 0 ] method10;
-  wire   [ 2 : 0 ] method10_0_a;  // method10[38:36]
-  wire   [ 3 : 0 ] method10_0_b;  // method10[35:32]
-  wire   [ 5 : 0 ] method10_0_c;  // method10[31:26]
+  wire   [ 2 : 0 ] method10_0_a;  // method10[12:10]
+  wire   [ 3 : 0 ] method10_0_b;  // method10[9:6]
+  wire   [ 5 : 0 ] method10_0_c;  // method10[5:0]
   wire   [ 2 : 0 ] method10_1_a;  // method10[25:23]
   wire   [ 3 : 0 ] method10_1_b;  // method10[22:19]
   wire   [ 5 : 0 ] method10_1_c;  // method10[18:13]
-  wire   [ 2 : 0 ] method10_2_a;  // method10[12:10]
-  wire   [ 3 : 0 ] method10_2_b;  // method10[9:6]
-  wire   [ 5 : 0 ] method10_2_c;  // method10[5:0]
+  wire   [ 2 : 0 ] method10_2_a;  // method10[38:36]
+  wire   [ 3 : 0 ] method10_2_b;  // method10[35:32]
+  wire   [ 5 : 0 ] method10_2_c;  // method10[31:26]
 
   // ====================
   // Method = method20
@@ -130,15 +130,15 @@
   assign method7_a = method7[12:10];
   assign method7_b = method7[9:6];
   assign method7_c = method7[5:0];
-  assign method10_0_a = method10[38:36];
-  assign method10_0_b = method10[35:32];
-  assign method10_0_c = method10[31:26];
+  assign method10_0_a = method10[12:10];
+  assign method10_0_b = method10[9:6];
+  assign method10_0_c = method10[5:0];
   assign method10_1_a = method10[25:23];
   assign method10_1_b = method10[22:19];
   assign method10_1_c = method10[18:13];
-  assign method10_2_a = method10[12:10];
-  assign method10_2_b = method10[9:6];
-  assign method10_2_c = method10[5:0];
+  assign method10_2_a = method10[38:36];
+  assign method10_2_b = method10[35:32];
+  assign method10_2_c = method10[31:26];
 `endif
 
 `ifndef __EXPANDPORTS_DONT_CREATE_DUT__

@@ -68,6 +68,8 @@ Compiler flags:
 -show-version           include compiler version in generated files
 -sim                    compile BSV generating Bluesim object
 -simdir dir             output directory for Bluesim intermediate files
+-specialization-max-depth n maximum depth of specialized module instances below a root
+-specialization-warn-limit n warn above this many specializations of one module (0 disables)
 -split-if               split "if" in actions
 -steps n                terminate elaboration after this many function unfolding steps
 -steps-max-intervals n  terminate elaboration after this number of unfolding messages
@@ -87,6 +89,7 @@ Compiler flags:
 -vsim simulator         specify which Verilog simulator to use
 -warn-action-shadowing  warn when a rule's action is overwritten by a later rule
 -warn-method-urgency    warn when a method's urgency is arbitrarily chosen
+-warn-unread-instance-output warn when a native instance output is never read
 
 Most flags may be preceded by a ``no-'' to reverse the effect.
 Flags later on the command line override earlier ones.

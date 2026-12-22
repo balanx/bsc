@@ -109,6 +109,14 @@ instance HasPosition Pragma where
 -- Module definition properties:
 data PProp
         = PPverilog                        -- generate verilog
+        -- Source parameter order, independent of typechecker dictionaries.
+        | PPNativeModule [Id] [Id]
+        -- A named configuration (module a = m#(...)(...);) of native module m.
+        | PPNativeAlias Id
+        -- A legacy root that instantiates native modules. Another module
+        -- may not instantiate it.
+        | PPNativeChildren
+        | PPOutputRegs [Id]                -- native output ports backed by Reg
         | PPforeignImport Id               -- wrapper for a foreign import
             -- (Id is link name, needed for dependency check, if we're
             --  generating the .ba file for the link name, not the src name)
@@ -295,6 +303,10 @@ ppPProp d pprop = text "{-#" <+> pPrint d 0 pprop <+> text "#-};"
 
 instance NFData PProp where
     rnf PPverilog = ()
+    rnf (PPNativeModule ts vs) = rnf2 ts vs
+    rnf (PPNativeAlias t) = rnf t
+    rnf PPNativeChildren = ()
+    rnf (PPOutputRegs os) = rnf os
     rnf (PPforeignImport i) = rnf i
     rnf (PPalwaysReady n) = rnf n
     rnf (PPalwaysEnabled n) = rnf n
@@ -347,6 +359,10 @@ getPragmaArgNames (PPparam is)             = map getIdBaseString is
 getPragmaArgNames _ = []
 
 getModulePragmaName :: PProp -> String
+getModulePragmaName (PPNativeModule {})      = "native module"
+getModulePragmaName (PPNativeAlias {})       = "module alias"
+getModulePragmaName PPNativeChildren         = "native children"
+getModulePragmaName (PPOutputRegs {})        = "output reg"
 getModulePragmaName PPverilog                = "synthesize"
 getModulePragmaName (PPforeignImport {})     = "foreign"
 getModulePragmaName (PPalwaysReady {})       = "always_ready"
@@ -395,6 +411,7 @@ data RulePragma
     | RPclockCrossingRule
     | RPdoc String  -- comment to carry through to Verilog
     | RPhide
+    | RPNativeConnection String [String] -- port path and source assignments
       deriving (Show, Eq, Ord, Generic.Data, Generic.Typeable)
 
 -- used for classic printing of CSyntax
@@ -419,6 +436,7 @@ instance PPrint RulePragma where
         text ("{-# doc = " ++ doubleQuote comment ++ " #-}")
     pPrint d p RPhide =
         text ("{-# hide #-}")
+    pPrint _ _ (RPNativeConnection name _) = text ("{-# port " ++ name ++ " #-}")
 
 -- this is used for reporting a failure of a rule assertion
 -- (only the first two are assertions, perhaps the data structures
@@ -436,6 +454,7 @@ getRulePragmaName RPcanScheduleFirst = "can_schedule_first"
 getRulePragmaName RPclockCrossingRule = "clock_crossing_rule"
 getRulePragmaName (RPdoc {}) = "doc"
 getRulePragmaName RPhide     = "hide"
+getRulePragmaName (RPNativeConnection {}) = "port"
 
 instance NFData RulePragma where
     rnf RPfireWhenEnabled = ()
@@ -448,6 +467,7 @@ instance NFData RulePragma where
     rnf RPclockCrossingRule = ()
     rnf (RPdoc s) = rnf s
     rnf RPhide = ()
+    rnf (RPNativeConnection name xs) = rnf name `seq` rnf xs
 
 -- ========================================================================
 -- SchedulePragma
@@ -731,6 +751,8 @@ data IfcPragma
     | PIEnSignalName  String    -- name for the enable signal
     | PIAlwaysRdy               -- ifc or methods tagged as always ready
     | PIAlwaysEnabled           -- ifc or methods tagged as always enabled
+    | PINativeIfc Id            -- module declaring this root interface
+    | PIComposite Id            -- qualified name of its nominal opposite
       deriving (Show, Ord, Eq, Generic.Data, Generic.Typeable)
 
 -- type PragmaPair = (Id,String)
@@ -744,6 +766,8 @@ instance PPrint IfcPragma where
     pPrint d _ (PIResultName flds)    = text "result ="       <+> doubleQuotes (text flds)
     pPrint d _ (PIAlwaysRdy )         = text "always_ready "
     pPrint d _ (PIAlwaysEnabled )     = text "always_enabled "
+    pPrint d _ (PINativeIfc i)        = text "native module" <+> ppVarId d i
+    pPrint d _ (PIComposite i)        = text "composite interface" <+> ppVarId d i
 
 instance PVPrint  IfcPragma where
     pvPrint d _ (PIArgNames ids)       = text "ports ="   <+>
@@ -754,6 +778,8 @@ instance PVPrint  IfcPragma where
     pvPrint d _ (PIResultName flds)    = text "result ="       <+> doubleQuotes (text flds)
     pvPrint d _ (PIAlwaysRdy )         = text "always_ready "
     pvPrint d _ (PIAlwaysEnabled )     = text "always_enabled "
+    pvPrint d _ (PINativeIfc i)        = text "native module" <+> ppVarId d i
+    pvPrint d _ (PIComposite i)        = text "composite interface" <+> ppVarId d i
 
 
 instance NFData IfcPragma where
@@ -764,6 +790,8 @@ instance NFData IfcPragma where
     rnf  (PIResultName flds)    = rnf flds
     rnf  (PIAlwaysRdy )         = ()
     rnf  (PIAlwaysEnabled )     = ()
+    rnf  (PINativeIfc i)        = rnf i
+    rnf  (PIComposite i)        = rnf i
 
 -- a means to get a print string from attribute
 getIfcPName :: IfcPragma -> String
@@ -774,6 +802,8 @@ getIfcPName (PIEnSignalName pps)  = "enable"
 getIfcPName (PIResultName pps)    = "result"
 getIfcPName (PIAlwaysRdy )        = "always_ready"
 getIfcPName (PIAlwaysEnabled )    = "always_enabled"
+getIfcPName (PINativeIfc _)       = "native module"
+getIfcPName (PIComposite _)       = "composite interface"
 
 
 
@@ -792,6 +822,8 @@ filterIArgNames prags = concatMap getArgNames prags
 filterPrintIfcArgs :: [IfcPragma] -> [IfcPragma]
 filterPrintIfcArgs prags = filter isPrintArg prags
     where isPrintArg (PIArgNames names) = False
+          isPrintArg (PINativeIfc _) = False
+          isPrintArg (PIComposite _) = False
           isPrintArg x                  = True
 
 

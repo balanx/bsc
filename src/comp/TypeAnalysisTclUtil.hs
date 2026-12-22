@@ -22,6 +22,7 @@ import Classic
 import PFPrint
 import Id
 import PreIds
+import NativePorts (PortKind(PortIn), nativeDirection)
 import CType
 import Pred
 import Pragma
@@ -100,19 +101,16 @@ typeAnalysisToHTclObj (Typeclass t k vs ps fdeps allow insts fs) =
 
 
 -----------------------------------------------------
--- Key, Name size, members fields
--- A specific display for bitify command
--- Key, Name size, members fields
--- Return structure corresponds to Tcl-level interface in SignalTypes.tcl
-typeAnalysisToBitify :: TypeAnalysis -> HTclObj
---
-typeAnalysisToBitify (Primary t k vs isC (Just n)) =
+-- Bitify reports offsets only if we know the actual packing order.
+-- Return structure corresponds to Tcl-level interface in SignalTypes.tcl.
+typeAnalysisToBitify :: (Id -> Bool) -> TypeAnalysis -> HTclObj
+typeAnalysisToBitify _ (Primary t _ _ _ (Just n)) =
     tag "BASIC" [TStr $ pfStr t,
                  TStr $ show n,
                  TLst [],
                  TLst [] ]
 --
-typeAnalysisToBitify (Vector isC len el (Just n)) =
+typeAnalysisToBitify _ (Vector isC len el (Just n)) =
     tag "STRUCT" [if isClassic()
                   then TStr $ "Vector " ++ show vlen ++ " a"
                   else TStr $ "Vector#(" ++ show vlen ++ ",a)",
@@ -128,24 +126,23 @@ typeAnalysisToBitify (Vector isC len el (Just n)) =
                                TInt elsize,
                                TInt lsb]
 -- Structs
-typeAnalysisToBitify (Struct t k vs isC fs (Just n)) =
-    tag "STRUCT" [TStr $ showType False t k vs,
-                  TStr $ show n,
-                  TLst [],
-                  TLst $ snd fields ]
-        where genField :: (Id, Qual Type, Maybe Integer) -> (Int,[HTclObj]) ->  (Int,[HTclObj])
-              genField (f,t,fw) (lsb,prev) =
-                  let err = error ("Bitify no size" ++ show f ++ ": " ++ show t)
-                      size :: Int = maybe err fromInteger fw
-                  in (lsb+size,
-                         TLst [TStr $ pfStr (unQualId f),
-                               TStr $ pfStr t,
-                               TInt size,
-                               TInt lsb]:prev)
-              fields :: (Int,[HTclObj])  = foldr genField (0,[]) fs
+typeAnalysisToBitify derived (Struct t k vs isC fs (Just n))
+    | isTupleType t || derived t,
+      Just sized <- mapM sizeField fs, sum (map fst sized) == n =
+        tag "STRUCT" [TStr $ showType False t k vs, TStr $ show n,
+                      TLst [], TLst $ snd (foldr genField (0,[]) sized)]
+    | otherwise = typeAnalysisToBitify derived (Primary t k vs isC (Just n))
+  where
+    sizeField (f,ty,width) = do
+        w <- width
+        return (w,(f,ty))
+    genField (w,(f,ty)) (lsb,prev) =
+        let size = fromInteger w
+        in (lsb+size, TLst [TStr $ pfStr (unQualId f), TStr $ pfStr ty,
+                            TInt size, TInt lsb]:prev)
 -- Tagged Unions
 -- TaggedUnion Id Kind [Id] Bool [(Id, Type, Maybe Integer)] (Maybe Integer)
-typeAnalysisToBitify (TaggedUnion  t k vs isC fs (Just n)) =
+typeAnalysisToBitify _ (TaggedUnion  t k vs isC fs (Just n)) =
     tag "TAGGEDUNION"  [TStr $ showType False t k vs,
                         TStr $ show n,
                         TLst $ map genMember fs,
@@ -161,19 +158,19 @@ typeAnalysisToBitify (TaggedUnion  t k vs isC fs (Just n)) =
                                 TInt $ maybe err fromInteger mi,
                                 TInt 0]
 -- Aliases
-typeAnalysisToBitify (Alias t k vs atype) =
+typeAnalysisToBitify _ (Alias t k vs atype) =
     tag "ALIAS" [TStr (pfStr atype),
                  TInt 0,
                  TLst [],
                  TLst []
                 ]
-typeAnalysisToBitify (Enum t fs (Just n)) =
+typeAnalysisToBitify _ (Enum t fs (Just n)) =
     tag "ENUM" [TStr $ showType True t KStar [],
                 TStr $ show n,
                 TLst $ map (TStr . pfStr . unQualId) fs,
                 TLst [] ]
 -- Otherwise unknown
-typeAnalysisToBitify _ =
+typeAnalysisToBitify _ _ =
     tag  "UNKNOWN" [TStr "",
                     TInt 0,
                     TLst [],
@@ -320,6 +317,11 @@ typeclassFieldToHTclObj (f,t) =
     TLst $ [(TStr $ pfStr t),  (TStr $ pfStr (unQualId f))]
 
 interfaceFieldToHTclObj :: (Bool, Id, Qual Type, [IfcPragma]) -> HTclObj
+interfaceFieldToHTclObj (_, fid, _ :=> t@(TAp _ payload), fpragmas)
+    | Just dir <- nativeDirection t =
+        tagLst (if dir == PortIn then "input" else "output")
+               [TStr (pfStr payload), TStr (pfStr (unQualId fid)),
+                TLst (map ifcPragmaToHTclObj fpragmas)]
 interfaceFieldToHTclObj (is_subifc, fid, (ps :=> t), fpragmas) =
     if (is_subifc)
     then -- 'ps' is known to be empty

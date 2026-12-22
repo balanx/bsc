@@ -1,0 +1,126 @@
+# Conditional ports (syntax.md 4.5.1-4.5.3)
+#
+# CondPorts: port presence follows the actual parameters, declarations of
+# one name merge, and two absent ends of a connection are skipped.
+# CondClock: noClock is part of the key and removes the clock port.
+# CondTypes: one port name with types chosen by conditions on type parameters.
+# CondMore: enumeration comparisons, a condition on SizeOf and noReset.
+# CondRun: the generated modules in Verilog and Bluesim simulation.
+# CondErrors: absent ports in use (G0143), dynamic conditions (G0135) and
+# the declaration rules (P0225).
+
+compile_verilog_pass_no_warning CondPorts.bsv mkCondTop
+if {$vtest} {
+    set full [spec_name {CondPorts::mkFoo|lanes=2|hasEn=True}]
+    set small [spec_name {CondPorts::mkFoo|lanes=0|hasEn=False}]
+    set merge0 [spec_name {CondPorts::mkMerge|mode=0}]
+    set merge2 [spec_name {CondPorts::mkMerge|mode=2}]
+    find_regexp $full.v {^// key: CondPorts::mkFoo\|lanes=2\|hasEn=True$}
+    find_regexp $full.v {^  input  en;$}
+    find_regexp $full.v {^  output si_ready;$}
+    find_regexp $full.v {^  output busy;$}
+    find_regexp $small.v {^// key: CondPorts::mkFoo\|lanes=0\|hasEn=False$}
+    find_regexp_fail $small.v {^  input  en;$}
+    find_regexp_fail $small.v {si_}
+    find_regexp_fail $small.v {busy}
+    find_regexp mkCondTop.v "$small v\\(\\.CLK\\(CLK\\), \\.RST_N\\(RST_N\\), \\.a\\(v\\\$a\\), \\.y\\(v\\\$y\\)\\);"
+    find_regexp $merge0.v {^// key: CondPorts::mkMerge\|mode=0$}
+    find_regexp $merge0.v {^  input  \[7 : 0\] d;$}
+    find_regexp $merge2.v {^// key: CondPorts::mkMerge\|mode=2$}
+    find_regexp_fail $merge2.v {\] d;}
+    find_regexp_fail [spec_name {CondPorts::mkBar|lanes=0}].v {so_}
+}
+
+compile_verilog_pass_no_warning CondClock.bsv mkCdcTop
+if {$vtest} {
+    find_regexp mkCdc.v {^// key: CondClock::mkCdc$}
+    find_regexp mkCdc.v {^  input  CLK_c2;$}
+    find_regexp mkCdc.v {^  output \[7 : 0\] q2;$}
+    set cdc [spec_name {CondClock::mkCdc|c2=noClock}]
+    find_regexp $cdc.v {^// key: CondClock::mkCdc\|c2=noClock$}
+    find_regexp_fail $cdc.v {CLK_c2}
+    find_regexp_fail $cdc.v {q2}
+    find_regexp mkCdcTop.v "$cdc b\\(\\.CLK\\(CLK\\), \\.RST_N\\(RST_N\\), \\.d\\(b\\\$d\\), \\.q\\(b\\\$q\\)\\);"
+}
+
+compile_verilog_pass_no_warning CondTypes.bsv mkTypesTop
+if {$vtest} {
+    set typed8 [spec_name {CondTypes::mkTyped|n=8}]
+    set typed2 [spec_name {CondTypes::mkTyped|n=2}]
+    set generic [spec_name {CondTypes::mkTypedGeneric|m=2}]
+    find_regexp $typed8.v {^// key: CondTypes::mkTyped\|n=8$}
+    find_regexp $typed8.v {^  input  \[31 : 0\] d;$}
+    find_regexp $typed2.v {^// key: CondTypes::mkTyped\|n=2$}
+    find_regexp $typed2.v {^  input  d;$}
+    find_regexp [spec_name {CondTypes::mkTypedOut|n=1}].v {^  output \[15 : 0\] q;$}
+    find_regexp [spec_name {CondTypes::mkTypedOut|n=1}].v {^  output reg \[3 : 0\] r;$}
+    find_regexp [spec_name {CondTypes::mkTypedOut|n=0}].v {^  output q;$}
+    find_regexp [spec_name {CondTypes::mkTypedOut|n=0}].v {^  output reg \[7 : 0\] r;$}
+    find_regexp [spec_name {CondTypes::mkTypedGroup|n=8}].v {^  input  \[15 : 0\] si_x;$}
+    find_regexp [spec_name {CondTypes::mkTypedGroup|n=2}].v {^  input  \[7 : 0\] si_x;$}
+    find_regexp $generic.v {^// key: CondTypes::mkTypedGeneric\|m=2$}
+    find_regexp [spec_name {CondTypes::mkTypedRule|n=8}].v {^  input  \[31 : 0\] d;$}
+    find_regexp [spec_name {CondTypes::mkTypedRule|n=2}].v {^  input  d;$}
+    find_regexp $generic.v "$typed2 u\\("
+}
+# The provisos added to a native module name their type variables readably.
+if {[file exists [file join [absolute $srcdir] $subdir CondTypes.bo.dumpbo-out]]} {
+    find_regexp CondTypes.bo.dumpbo-out {Prelude.Bits t1 n1}
+    find_regexp_fail CondTypes.bo.dumpbo-out {_tctyvar}
+}
+
+compile_verilog_pass_no_warning CondMore.bsv mkCondMoreTop
+if {$vtest} {
+    set slow [spec_name {CondMore::mkModed|mode=Slow}]
+    set fast [spec_name {CondMore::mkModed|mode=Fast}]
+    set turbo [spec_name {CondMore::mkModed|mode=Turbo}]
+    set empty [spec_name {CondMore::mkSized|t=Prelude::Bit#(0)}]
+    set rst [spec_name {CondMore::mkRst|r2=noReset}]
+    find_regexp $slow.v {^// key: CondMore::mkModed\|mode=Slow$}
+    find_regexp_fail $slow.v {quick|turbo}
+    find_regexp $fast.v {^  output \[7 : 0\] quick;$}
+    find_regexp_fail $fast.v {turbo}
+    find_regexp $turbo.v {^  output \[7 : 0\] turbo;$}
+    find_regexp [spec_name {CondMore::mkSized|t=Prelude::Bit#(8)}].v {^  output \[7 : 0\] q;$}
+    find_regexp $empty.v {^// key: CondMore::mkSized\|t=Prelude::Bit#\(0\)$}
+    find_regexp_fail $empty.v {^  (input|output) .* (d|q);$}
+    find_regexp $empty.v {assign nonEmpty = 1'd0 ;}
+    find_regexp $rst.v {^// key: CondMore::mkRst\|r2=noReset$}
+    find_regexp_fail $rst.v {held|RST_N_r2}
+    find_regexp mkRst.v {^  output reg \[7 : 0\] held;$}
+    find_regexp mkCondMoreTop.v "$rst q\\(\\.CLK\\(CLK\\), \\.RST_N\\(RST_N\\)"
+}
+
+test_c_veri_bsv_multi_options_separately CondRun mkCondRun {} {-u}
+
+compile_verilog_pass_no_warning CondErrors.bsv mkErrTop
+foreach {define message} {
+    BODY_USE {Port `en' does not exist}
+    DRIVE_ABSENT {`v.en = g' refers to a port that does not exist}
+    READ_ABSENT {This read refers to a port that does not exist}
+    CONNECT_MISMATCH {Port `v.si.ready' does not exist}
+} {
+    erase CondErrors.bo
+    compile_verilog_fail_error CondErrors.bsv G0143 1 mkErrTop "-D $define"
+    if {$vtest} { find_regexp CondErrors.bsv.bsc-vcomp-out $message }
+}
+erase CondErrors.bo
+compile_verilog_fail_error CondErrors.bsv G0135 1 mkBad {-D DYNAMIC}
+if {$vtest} {
+    find_regexp CondErrors.bsv.bsc-vcomp-out {Port condition `r' must have a constant value}
+}
+# The rules of conditional ports have their own code (P0227).
+foreach {define code message} {
+    PORT_IN_COND    P0227 {A port condition can use module parameters, not ports}
+    DIFF_TYPES      P0227 {need conditions on type parameters}
+    SAME_BRANCH     P0225 {Duplicate module parameter or port}
+    TYPES_VALUE     P0227 {need conditions on type parameters}
+    TYPES_ARITH     P0227 {this condition cannot select the type of a port}
+    TYPES_OUTSIDE   P0227 {Use it inside a static 'if' with the condition}
+    TYPES_TEXT      P0227 {Use it inside a static 'if' with the condition}
+    TYPES_DIRECTION P0227 {must have the same direction}
+} {
+    erase CondErrors.bo
+    compile_fail_error CondErrors.bsv $code 1 "-D $define"
+    find_regexp CondErrors.bsv.bsc-out $message
+}

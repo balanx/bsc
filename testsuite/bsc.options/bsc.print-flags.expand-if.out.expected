@@ -18,6 +18,8 @@ Flags:
     -show-compiles
     -show-timestamps
     -show-version
+    -specialization-max-depth 64
+    -specialization-warn-limit 64
     -split-if
     -steps 1000000
     -steps-max-intervals 10

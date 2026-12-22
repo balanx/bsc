@@ -962,8 +962,11 @@ aPathsPreSched errh flags apkg = do
   -- Check for cycles
 
   cycles <- findCycles pathgraph
-  when (not (null cycles)) $
-      convErrorMonadToIO errh $ errPathCycles mi pathgraph cycles
+  when (not (null cycles)) $ do
+      let ports = M.fromList [((obj,unQualId meth),(name,xs)) |
+                    rule <- ors, RPNativeConnection name xs <- arule_pragmas rule,
+                    ACall obj meth _ <- arule_actions rule]
+      convErrorMonadToIO errh $ errPathCycles mi ports pathgraph cycles
 
   -- ====================
   -- Find urgency restrictions
@@ -1361,15 +1364,17 @@ findEdges env (AMGate _ i c) = ([PNStateClkGate i c], [], [])
 
 -- Converts a list of cycles (sets of SCC) into a list of errors.
 -- PNDefs in the cycle are dropped, because the names are not in the source.
-errPathCycles :: AId -> Graph PathNode -> [[PathNode]] -> ErrorMonad ()
-errPathCycles mid g cycles = EMError (concatMap (errPathCycle mid g) cycles)
+type PortSources = M.Map (AId,AId) (String,[String])
+
+errPathCycles :: AId -> PortSources -> Graph PathNode -> [[PathNode]] -> ErrorMonad ()
+errPathCycles mid ports g cycles = EMError (concatMap (errPathCycle mid ports g) cycles)
 
 -- Report the following cycles:
 --  * Paths from a method's arguments or enable to its ready
 --  * Paths from a rule's WILL_FIRE to its CAN_FIRE
 --  * All other cycles report as a SCC
-errPathCycle :: AId -> Graph PathNode -> [PathNode] -> [EMsg]
-errPathCycle moduleId graph cycle =
+errPathCycle :: AId -> PortSources -> Graph PathNode -> [PathNode] -> [EMsg]
+errPathCycle moduleId ports graph cycle =
     let
         -- display a path (list of PathNode) in user-friendly form
         -- (notice that PNDefs are omitted)
@@ -1379,8 +1384,16 @@ errPathCycle moduleId graph cycle =
         -- Functions for reporting the different types of errors
 
         -- function to make the default error message
-        default_err =
-            (getPosition moduleId, EPreSchedCycle (printPath cycle))
+        connections = [text name <+> parens (text s) |
+            PNStateMethodArg inst meth _ _ <- cycle,
+            Just (name,src) <- [M.lookup (inst,meth) ports], s <- src]
+        default_err = (getPosition moduleId, EPreSchedCycle cycleDoc)
+        cycleDoc | null connections = printPath cycle
+                 | otherwise = vcat connections $$ vcat (map (pPrint PDReadable 0) other)
+        other = [n | n <- filterPNDefs cycle, not (described n)]
+        described (PNStateMethodArg inst meth _ _) = M.member (inst,meth) ports
+        described (PNStateMethodRes inst _ _) = any ((== inst) . fst) (M.keys ports)
+        described _ = False
 
         -- function to make WF-to-CF error message
         mkWfToCfErr (ruleId, Just path) =

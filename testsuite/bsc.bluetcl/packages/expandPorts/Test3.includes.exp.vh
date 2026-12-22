@@ -69,15 +69,15 @@
   //   result => method7               36   {Vector::Vector#(3, Test3::TS)}
   wire   RDY_method7;
   wire   [ 35 : 0 ] method7;
-  wire   [ 3 : 0 ] method7_0_a;  // method7[35:32]
-  wire   [ 3 : 0 ] method7_0_b;  // method7[31:28]
-  wire   [ 3 : 0 ] method7_0_c;  // method7[27:24]
+  wire   [ 3 : 0 ] method7_0_a;  // method7[11:8]
+  wire   [ 3 : 0 ] method7_0_b;  // method7[7:4]
+  wire   [ 3 : 0 ] method7_0_c;  // method7[3:0]
   wire   [ 3 : 0 ] method7_1_a;  // method7[23:20]
   wire   [ 3 : 0 ] method7_1_b;  // method7[19:16]
   wire   [ 3 : 0 ] method7_1_c;  // method7[15:12]
-  wire   [ 3 : 0 ] method7_2_a;  // method7[11:8]
-  wire   [ 3 : 0 ] method7_2_b;  // method7[7:4]
-  wire   [ 3 : 0 ] method7_2_c;  // method7[3:0]
+  wire   [ 3 : 0 ] method7_2_a;  // method7[35:32]
+  wire   [ 3 : 0 ] method7_2_b;  // method7[31:28]
+  wire   [ 3 : 0 ] method7_2_c;  // method7[27:24]
 
   // ====================
   // Method = method8
@@ -105,93 +105,93 @@
   //   result => method10             144   {Vector::Vector#(3, Vector::Vector#(4, Test3::TS))}
   wire   RDY_method10;
   wire   [ 143 : 0 ] method10;
-  wire   [ 3 : 0 ] method10_0_0_a;  // method10[143:140]
-  wire   [ 3 : 0 ] method10_0_0_b;  // method10[139:136]
-  wire   [ 3 : 0 ] method10_0_0_c;  // method10[135:132]
-  wire   [ 3 : 0 ] method10_0_1_a;  // method10[131:128]
-  wire   [ 3 : 0 ] method10_0_1_b;  // method10[127:124]
-  wire   [ 3 : 0 ] method10_0_1_c;  // method10[123:120]
-  wire   [ 3 : 0 ] method10_0_2_a;  // method10[119:116]
-  wire   [ 3 : 0 ] method10_0_2_b;  // method10[115:112]
-  wire   [ 3 : 0 ] method10_0_2_c;  // method10[111:108]
-  wire   [ 3 : 0 ] method10_0_3_a;  // method10[107:104]
-  wire   [ 3 : 0 ] method10_0_3_b;  // method10[103:100]
-  wire   [ 3 : 0 ] method10_0_3_c;  // method10[99:96]
-  wire   [ 3 : 0 ] method10_1_0_a;  // method10[95:92]
-  wire   [ 3 : 0 ] method10_1_0_b;  // method10[91:88]
-  wire   [ 3 : 0 ] method10_1_0_c;  // method10[87:84]
-  wire   [ 3 : 0 ] method10_1_1_a;  // method10[83:80]
-  wire   [ 3 : 0 ] method10_1_1_b;  // method10[79:76]
-  wire   [ 3 : 0 ] method10_1_1_c;  // method10[75:72]
-  wire   [ 3 : 0 ] method10_1_2_a;  // method10[71:68]
-  wire   [ 3 : 0 ] method10_1_2_b;  // method10[67:64]
-  wire   [ 3 : 0 ] method10_1_2_c;  // method10[63:60]
-  wire   [ 3 : 0 ] method10_1_3_a;  // method10[59:56]
-  wire   [ 3 : 0 ] method10_1_3_b;  // method10[55:52]
-  wire   [ 3 : 0 ] method10_1_3_c;  // method10[51:48]
-  wire   [ 3 : 0 ] method10_2_0_a;  // method10[47:44]
-  wire   [ 3 : 0 ] method10_2_0_b;  // method10[43:40]
-  wire   [ 3 : 0 ] method10_2_0_c;  // method10[39:36]
-  wire   [ 3 : 0 ] method10_2_1_a;  // method10[35:32]
-  wire   [ 3 : 0 ] method10_2_1_b;  // method10[31:28]
-  wire   [ 3 : 0 ] method10_2_1_c;  // method10[27:24]
-  wire   [ 3 : 0 ] method10_2_2_a;  // method10[23:20]
-  wire   [ 3 : 0 ] method10_2_2_b;  // method10[19:16]
-  wire   [ 3 : 0 ] method10_2_2_c;  // method10[15:12]
-  wire   [ 3 : 0 ] method10_2_3_a;  // method10[11:8]
-  wire   [ 3 : 0 ] method10_2_3_b;  // method10[7:4]
-  wire   [ 3 : 0 ] method10_2_3_c;  // method10[3:0]
+  wire   [ 3 : 0 ] method10_0_0_a;  // method10[11:8]
+  wire   [ 3 : 0 ] method10_0_0_b;  // method10[7:4]
+  wire   [ 3 : 0 ] method10_0_0_c;  // method10[3:0]
+  wire   [ 3 : 0 ] method10_0_1_a;  // method10[23:20]
+  wire   [ 3 : 0 ] method10_0_1_b;  // method10[19:16]
+  wire   [ 3 : 0 ] method10_0_1_c;  // method10[15:12]
+  wire   [ 3 : 0 ] method10_0_2_a;  // method10[35:32]
+  wire   [ 3 : 0 ] method10_0_2_b;  // method10[31:28]
+  wire   [ 3 : 0 ] method10_0_2_c;  // method10[27:24]
+  wire   [ 3 : 0 ] method10_0_3_a;  // method10[47:44]
+  wire   [ 3 : 0 ] method10_0_3_b;  // method10[43:40]
+  wire   [ 3 : 0 ] method10_0_3_c;  // method10[39:36]
+  wire   [ 3 : 0 ] method10_1_0_a;  // method10[59:56]
+  wire   [ 3 : 0 ] method10_1_0_b;  // method10[55:52]
+  wire   [ 3 : 0 ] method10_1_0_c;  // method10[51:48]
+  wire   [ 3 : 0 ] method10_1_1_a;  // method10[71:68]
+  wire   [ 3 : 0 ] method10_1_1_b;  // method10[67:64]
+  wire   [ 3 : 0 ] method10_1_1_c;  // method10[63:60]
+  wire   [ 3 : 0 ] method10_1_2_a;  // method10[83:80]
+  wire   [ 3 : 0 ] method10_1_2_b;  // method10[79:76]
+  wire   [ 3 : 0 ] method10_1_2_c;  // method10[75:72]
+  wire   [ 3 : 0 ] method10_1_3_a;  // method10[95:92]
+  wire   [ 3 : 0 ] method10_1_3_b;  // method10[91:88]
+  wire   [ 3 : 0 ] method10_1_3_c;  // method10[87:84]
+  wire   [ 3 : 0 ] method10_2_0_a;  // method10[107:104]
+  wire   [ 3 : 0 ] method10_2_0_b;  // method10[103:100]
+  wire   [ 3 : 0 ] method10_2_0_c;  // method10[99:96]
+  wire   [ 3 : 0 ] method10_2_1_a;  // method10[119:116]
+  wire   [ 3 : 0 ] method10_2_1_b;  // method10[115:112]
+  wire   [ 3 : 0 ] method10_2_1_c;  // method10[111:108]
+  wire   [ 3 : 0 ] method10_2_2_a;  // method10[131:128]
+  wire   [ 3 : 0 ] method10_2_2_b;  // method10[127:124]
+  wire   [ 3 : 0 ] method10_2_2_c;  // method10[123:120]
+  wire   [ 3 : 0 ] method10_2_3_a;  // method10[143:140]
+  wire   [ 3 : 0 ] method10_2_3_b;  // method10[139:136]
+  wire   [ 3 : 0 ] method10_2_3_c;  // method10[135:132]
 
 
 `ifndef __EXPANDPORTS_NO_RENAMES__
   assign method6_in1[11:8] = method6_in1_a;
   assign method6_in1[7:4] = method6_in1_b;
   assign method6_in1[3:0] = method6_in1_c;
-  assign method7_0_a = method7[35:32];
-  assign method7_0_b = method7[31:28];
-  assign method7_0_c = method7[27:24];
+  assign method7_0_a = method7[11:8];
+  assign method7_0_b = method7[7:4];
+  assign method7_0_c = method7[3:0];
   assign method7_1_a = method7[23:20];
   assign method7_1_b = method7[19:16];
   assign method7_1_c = method7[15:12];
-  assign method7_2_a = method7[11:8];
-  assign method7_2_b = method7[7:4];
-  assign method7_2_c = method7[3:0];
-  assign method10_0_0_a = method10[143:140];
-  assign method10_0_0_b = method10[139:136];
-  assign method10_0_0_c = method10[135:132];
-  assign method10_0_1_a = method10[131:128];
-  assign method10_0_1_b = method10[127:124];
-  assign method10_0_1_c = method10[123:120];
-  assign method10_0_2_a = method10[119:116];
-  assign method10_0_2_b = method10[115:112];
-  assign method10_0_2_c = method10[111:108];
-  assign method10_0_3_a = method10[107:104];
-  assign method10_0_3_b = method10[103:100];
-  assign method10_0_3_c = method10[99:96];
-  assign method10_1_0_a = method10[95:92];
-  assign method10_1_0_b = method10[91:88];
-  assign method10_1_0_c = method10[87:84];
-  assign method10_1_1_a = method10[83:80];
-  assign method10_1_1_b = method10[79:76];
-  assign method10_1_1_c = method10[75:72];
-  assign method10_1_2_a = method10[71:68];
-  assign method10_1_2_b = method10[67:64];
-  assign method10_1_2_c = method10[63:60];
-  assign method10_1_3_a = method10[59:56];
-  assign method10_1_3_b = method10[55:52];
-  assign method10_1_3_c = method10[51:48];
-  assign method10_2_0_a = method10[47:44];
-  assign method10_2_0_b = method10[43:40];
-  assign method10_2_0_c = method10[39:36];
-  assign method10_2_1_a = method10[35:32];
-  assign method10_2_1_b = method10[31:28];
-  assign method10_2_1_c = method10[27:24];
-  assign method10_2_2_a = method10[23:20];
-  assign method10_2_2_b = method10[19:16];
-  assign method10_2_2_c = method10[15:12];
-  assign method10_2_3_a = method10[11:8];
-  assign method10_2_3_b = method10[7:4];
-  assign method10_2_3_c = method10[3:0];
+  assign method7_2_a = method7[35:32];
+  assign method7_2_b = method7[31:28];
+  assign method7_2_c = method7[27:24];
+  assign method10_0_0_a = method10[11:8];
+  assign method10_0_0_b = method10[7:4];
+  assign method10_0_0_c = method10[3:0];
+  assign method10_0_1_a = method10[23:20];
+  assign method10_0_1_b = method10[19:16];
+  assign method10_0_1_c = method10[15:12];
+  assign method10_0_2_a = method10[35:32];
+  assign method10_0_2_b = method10[31:28];
+  assign method10_0_2_c = method10[27:24];
+  assign method10_0_3_a = method10[47:44];
+  assign method10_0_3_b = method10[43:40];
+  assign method10_0_3_c = method10[39:36];
+  assign method10_1_0_a = method10[59:56];
+  assign method10_1_0_b = method10[55:52];
+  assign method10_1_0_c = method10[51:48];
+  assign method10_1_1_a = method10[71:68];
+  assign method10_1_1_b = method10[67:64];
+  assign method10_1_1_c = method10[63:60];
+  assign method10_1_2_a = method10[83:80];
+  assign method10_1_2_b = method10[79:76];
+  assign method10_1_2_c = method10[75:72];
+  assign method10_1_3_a = method10[95:92];
+  assign method10_1_3_b = method10[91:88];
+  assign method10_1_3_c = method10[87:84];
+  assign method10_2_0_a = method10[107:104];
+  assign method10_2_0_b = method10[103:100];
+  assign method10_2_0_c = method10[99:96];
+  assign method10_2_1_a = method10[119:116];
+  assign method10_2_1_b = method10[115:112];
+  assign method10_2_1_c = method10[111:108];
+  assign method10_2_2_a = method10[131:128];
+  assign method10_2_2_b = method10[127:124];
+  assign method10_2_2_c = method10[123:120];
+  assign method10_2_3_a = method10[143:140];
+  assign method10_2_3_b = method10[139:136];
+  assign method10_2_3_c = method10[135:132];
 `endif
 
 `ifndef __EXPANDPORTS_DONT_CREATE_DUT__

@@ -77,6 +77,7 @@ isHDLSrcFile s = isVerSrcFile s
 
 isVerSrcFile :: String -> Bool
 isVerSrcFile s = hasDotSuf verSuffix s
+              || hasDotSuf "vlist" s
               || hasDotSuf verSuffix2 s
               || hasDotSuf verSuffix3 s
               || hasDotSuf verSuffix4 s
@@ -658,6 +659,9 @@ defaultFlags bluespecdir = Flags {
         verilogFilter = [],
         warnActionShadowing = True,
         warnMethodUrgency = True,
+        warnUnreadInstanceOutput = False,
+        specializationMaxDepth = 64,
+        specializationWarnLimit = 64,
         warnUndetPred = False
         }
 
@@ -1556,6 +1560,20 @@ externalFlags = [
              (Just (FRTString (show . redSteps))),
           "terminate elaboration after this many function unfolding steps", Visible)),
 
+        ("specialization-max-depth",
+         (Arg "n" (\f s -> case mread s of
+                     Just n | n >= 0 -> Left (f {specializationMaxDepth = n})
+                     _ -> Right (cmdPosition, EIntegerArgFlag "-specialization-max-depth"))
+              (Just (FRTString (show . specializationMaxDepth))),
+          "maximum depth of specialized module instances below a root", Visible)),
+
+        ("specialization-warn-limit",
+         (Arg "n" (\f s -> case mread s of
+                     Just n | n >= 0 -> Left (f {specializationWarnLimit = n})
+                     _ -> Right (cmdPosition, EIntegerArgFlag "-specialization-warn-limit"))
+              (Just (FRTString (show . specializationWarnLimit))),
+          "warn above this many specializations of one module (0 disables)", Visible)),
+
         ("steps-warn-interval",
          (Arg "n"
              (\f s -> case (mread s) of
@@ -1714,6 +1732,10 @@ externalFlags = [
         ("warn-method-urgency",
          (Toggle (\f x -> f {warnMethodUrgency=x}) (showIfTrue warnMethodUrgency),
           "warn when a method's urgency is arbitrarily chosen", Visible)),
+
+        ("warn-unread-instance-output",
+         (Toggle (\f x -> f {warnUnreadInstanceOutput=x}) (showIfTrue warnUnreadInstanceOutput),
+          "warn when a native instance output is never read", Visible)),
 
         ("warn-undet-predicate",
          (Toggle (\f x -> f {warnUndetPred=x}) (showIfTrue warnUndetPred),
@@ -1954,6 +1976,9 @@ showFlagsRaw flags =
           ("vsim", show (vsim flags)),
           ("warnActionShadowing", show (warnActionShadowing flags)),
           ("warnMethodUrgency", show (warnMethodUrgency flags)),
+          ("warnUnreadInstanceOutput", show (warnUnreadInstanceOutput flags)),
+          ("specializationMaxDepth", show (specializationMaxDepth flags)),
+          ("specializationWarnLimit", show (specializationWarnLimit flags)),
           ("warnUndetPred", show (warnUndetPred flags))
          ]
         in "Flags {\n" ++

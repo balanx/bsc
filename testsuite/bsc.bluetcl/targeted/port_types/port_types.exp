@@ -27,3 +27,54 @@ bsc_compile SplitPortTypes.bs {-verilog -elab}
 bluetcl_run_compare_pass split_port_types.tcl
 
 # ---------------
+# Native members retain their declaration category. The wrapper joins
+# porttypes to the actual pins in ports, including split method results.
+if {$vtest} {
+    compile_verilog_pass NativePortTypes.bsv mkNativePorts {-elab -g mkOnlyOutput -g mkVectorPins -g mkLinkParent -g mkEncoding}
+    bluetcl_bsv_pass native_ports.tcl
+
+    set d [file join [absolute $srcdir] $subdir]
+    set expand [file normalize [file join $d ../../../../util/bluetcl-scripts/expandPorts.tcl]]
+    set wrappers [list]
+    foreach {pkg mod options} {
+        NativePortTypes mkNativePorts {}
+        NativePortTypes mkOnlyOutput {-interface MkOnlyOutputIfc}
+        NativePortTypes mkVectorPins {-include mkVectorPins.include.v}
+        NativePortTypes mkEncoding {-include mkEncoding.include.v}
+        SplitPortTypes mkSplitPortTypes {}
+    } {
+        bluetcl_exec_pass "$expand -verilog $options -wrapper $mod.wrap.v $pkg $mod $mod.v" $mod
+        lappend wrappers [file join $d $mod.v] [file join $d $mod.wrap.v]
+    }
+    find_regexp_fail mkOnlyOutput.wrap.v {EN_|RDY_}
+    find_regexp mkOnlyOutput.wrap.v {\.result\( result \)}
+    find_regexp_fail mkNativePorts.wrap.v {EN_|RDY_}
+    find_regexp mkSplitPortTypes.wrap.v {\.nextDeep_y_b\( nextDeep_y_b \)}
+    bluetcl_exec_fail "$expand -interface WrongDirection NativePortTypes mkOnlyOutput mkOnlyOutput.v" wrong_direction
+    find_regexp wrong_direction.bluetcl-out {Unexpected direction for input 'result'}
+
+    if {[auto_execok iverilog] ne "" && [auto_execok vvp] ne ""} {
+        set top NativePortTypesTB
+        set exe [file join $d $top.out]
+        if {[catch {
+            exec iverilog -g2012 -I $d -s $top -o $exe [file join $d $top.sv] {*}$wrappers
+            exec vvp $exe
+        } output] || ![string match "*PASS $top*" $output]} {
+            verbose -log $output
+            fail "simulate expanded port wrappers"
+        } else {
+            pass "simulate expanded port wrappers"
+        }
+    }
+}
+
+# Conditional ports (syntax.md 4.5): the module queries list the actual pins.
+if {$vtest} {
+    compile_verilog_pass CondPortTypes.bsv mkCondParent {-elab}
+    bluetcl_bsv_pass cond_ports.tcl
+}
+
+if {$ctest} {
+    compile_object_pass NativePortTypes.bsv mkLinkParent {-g mkNativePorts}
+    bluetcl_exec_pass "native_ports.tcl -sim" native_ports_sim
+}

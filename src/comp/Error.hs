@@ -12,7 +12,7 @@ module Error(
              ErrorHandle, initErrorHandle, setErrorHandleFlags,
 
              -- update the error handler state when files are opened/closed
-             recordHandleOpen, recordHandleClose, closeOpenHandles,
+             recordHandleOpen, recordHandleClose, closeOpenHandles, handleScope,
 
              -- errors, warnings, and messages
              ErrMsg(..),
@@ -379,6 +379,17 @@ recordHandleClose ref hdl = do
   let new_state = state { openHandles = delete hdl (openHandles state) }
   writeErrorState ref new_state
 
+-- Nested module expansion has its own file lifetime. A child ending
+-- cannot close handles that belong to a still executing parent.
+handleScope :: ErrorHandle -> IO (IO ())
+handleScope ref = do
+  inherited <- openHandles <$> readErrorState ref
+  return $ do
+    state <- readErrorState ref
+    let (keep,owned) = partition (`elem` inherited) (openHandles state)
+    mapM_ hClose owned
+    writeErrorState ref state {openHandles = keep}
+
 closeOpenHandles :: ErrorHandle -> IO ()
 closeOpenHandles ref = do
   state <- readErrorState ref
@@ -584,6 +595,36 @@ data ErrMsg =
         | EForbiddenInstanceDecl !String
         | EForbiddenInterface !String
         | EForbiddenModule !String
+        | ENativePortDecl !String
+        | ENativePortType !String
+        | ENativePortDrive !String
+        | ENativeCondDecl !String
+        | ENativeAliasDecl !String
+        | ENativePinClash !String
+        | ENativeConnect !String
+        | ENativeInfer !String
+        | EPortConflict !String !Position
+        | EPortUnassigned !String
+        | WPortUnconnected !String
+        | EPortDynamic !String
+        | EPortParam !String
+        | EPortCondition !String
+        | EPortAbsent !String
+        | EPortAbsentUse !String
+        | WNativeSynthesize !String
+        | ESpecializationRoot !String
+        | ESpecializationCycle !String
+        | ESpecializationDepth !Int !String
+        | WSpecializationCount !Int !String
+        | ESpecializationName !String
+        | ELegacyNativeTop !String !String
+        | ESetModuleName !String
+        | ESpecializationInstances !String
+        | ENativeClassic !String
+        | ENativeFlipped !String [Position]
+        | WSetModuleNameIgnored
+        | EPortImplicit !String
+        | WPortUnread !String
         | EForbiddenForeignModule !String
         | EForbiddenForeignFunction !String
         | EForbiddenExport !String
@@ -1416,6 +1457,76 @@ getErrorText (EForbiddenInstanceDecl context) =
     (Parse 57, empty, s2par ("Instance declarations forbidden in " ++ context ++ " context"))
 getErrorText (EForbiddenInterface context) =
     (Parse 58, empty, s2par ("Interfaces forbidden in " ++ context ++ " context"))
+getErrorText (ENativePortDecl msg) = (Parse 225, empty, s2par msg)
+getErrorText (ENativePortType msg) = (Type 159, empty, s2par msg)
+getErrorText (ENativePortDrive msg) = (Parse 226, empty, s2par msg)
+getErrorText (ENativeCondDecl msg) = (Parse 227, empty, s2par msg)
+getErrorText (ENativeAliasDecl msg) = (Parse 228, empty, s2par msg)
+getErrorText (ENativePinClash msg) = (Type 161, empty, s2par msg)
+getErrorText (ENativeConnect msg) = (Type 162, empty, s2par msg)
+getErrorText (ENativeInfer msg) = (Type 163, empty, s2par msg)
+getErrorText (EPortConflict part prev) =
+    (Generate 129, empty, s2par ("Port " ++ quote part ++ " is driven more than once.") $+$
+        text "Previous drive at" <+> text (prPosition prev))
+getErrorText (EPortUnassigned part) =
+    (Generate 130, empty, s2par ("Port " ++ quote part ++ " is used during elaboration before it is driven."))
+getErrorText (WPortUnconnected part) =
+    (Generate 131, empty, s2par ("Port " ++ quote part ++ " is undriven. Tying the undriven bits to zero."))
+getErrorText (EPortDynamic what) =
+    (Generate 132, empty, s2par ("A port drive requires a static " ++ what ++ "."))
+getErrorText (WPortUnread name) =
+    (Generate 134, empty, s2par ("Instance output " ++ quote name ++ " is never read."))
+getErrorText (WNativeSynthesize name) =
+    (Generate 136, empty, s2par ("Ignoring (* synthesize *) on native module " ++ quote name ++
+       ". Native modules are synthesized on demand. Use -g " ++ name ++ " to select a top module."))
+getErrorText (ESpecializationRoot name) =
+    (Generate 137, empty, s2par ("Native module " ++ quote name ++
+       " has parameters other than Clock and Reset. Fix them with a module alias" ++
+       " and select the alias with -g."))
+getErrorText (ESpecializationCycle path) =
+    (Generate 138, empty, s2par ("Recursive module specialization on instance path " ++ path))
+getErrorText (ESpecializationDepth n path) =
+    (Generate 139, empty, s2par ("Module specialization exceeds -specialization-max-depth " ++
+       show n ++ " on instance path " ++ path))
+getErrorText (WSpecializationCount n name) =
+    (Generate 140, empty, s2par ("Module " ++ quote name ++ " has more than " ++
+       show n ++ " specializations. See -specialization-warn-limit."))
+getErrorText (ESpecializationName msg) =
+    (Generate 141, empty, s2par ("Module name conflict. " ++ msg))
+getErrorText (ELegacyNativeTop m parent) =
+    (Generate 145, empty, s2par ("Legacy module " ++ quote m ++ " instantiates native modules," ++
+       " so it can only be a synthesis root. It cannot be instantiated in " ++ quote parent ++ "."))
+getErrorText (ESetModuleName msg) =
+    (Generate 146, empty, s2par ("Invalid setModuleName attribute. " ++ msg))
+getErrorText (ENativeFlipped t positions) =
+    (Type 31, empty,
+     s2par ("Flipped needs an interface of native ports, but the type is " ++ t ++ ".") $$
+     (if null positions then empty
+      else s2par "The proviso was implied by expressions at the following positions:" $$
+           nest 2 (vcat (map (text . prPosition) (nub positions)))))
+getErrorText (ENativeClassic t) =
+    (Type 160, empty,
+     s2par "A Classic package cannot use native modules. Instantiate them from BSV. The bound value has type:" $$
+     nest 2 (s2par t))
+getErrorText (ESpecializationInstances msg) =
+    (Generate 148, empty, s2par ("One specialization uses different type class instances. " ++ msg))
+getErrorText WSetModuleNameIgnored =
+    (Generate 147, empty, s2par ("The setModuleName attribute is ignored. It names only a" ++
+       " specialization: a native module generated for module arguments."))
+getErrorText (EPortParam name) =
+    (Generate 135, empty, s2par ("Module argument " ++ quote name ++
+        " must have a constant value at elaboration time."))
+getErrorText (EPortCondition cond) =
+    (Generate 135, empty, s2par ("Port condition " ++ quote cond ++
+        " must have a constant value at elaboration time."))
+getErrorText (EPortAbsent port) =
+    (Generate 143, empty, s2par ("Port " ++ quote port ++
+        " does not exist for the actual parameters of its module."))
+getErrorText (EPortAbsentUse what) =
+    (Generate 143, empty, s2par ((if null what then "This read" else quote what) ++
+        " refers to a port that does not exist for the actual parameters of its module."))
+getErrorText (EPortImplicit what) =
+    (Generate 133, empty, s2par ("The port drive " ++ quote what ++ " has an implicit condition."))
 getErrorText (EForbiddenModule context) =
     (Parse 59, empty, s2par ("Modules forbidden in " ++ context ++ " context"))
 getErrorText (EForbiddenForeignModule context) =

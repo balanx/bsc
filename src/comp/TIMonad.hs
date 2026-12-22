@@ -11,7 +11,8 @@ module TIMonad(
         freshInst,
         VPred(..), getVPredPositions, expandSynVPred,
         EPred(..), Infer2, CheckT, TaskCheckT,
-        getBoundTVs, getTopBoundTVs, addBoundTVs, popBoundTVs,
+        getBoundTVs, getTopBoundTVs, getOuterBoundTVs, addBoundTVs, popBoundTVs,
+        recordNativeBinding, checkNativeInference,
         getExplPreds, getTopExplPreds, addExplPreds, popExplPreds, mkEPred,
         errorAtId, findCons, findTyCon, findFields, findCls,
         bitCls,
@@ -19,6 +20,7 @@ module TIMonad(
         numEqCls,
         updAssumpPos,
         recordPackageUse, recordATFResult,
+        setInferTarget, inferTarget, inferringFor, recordInferred,
         incrementSatStack, decrementSatStack, getSatStack, mkTSSatElement, TSSatElement,
               pushSatStackContext, popSatStackContext
         , tiRecoveringFromError
@@ -36,6 +38,8 @@ import IdPrint
 import Position
 import CSyntax(CExpr(..))
 import CType
+import Pragma (IfcPragma(..))
+import NativePorts (isPortInterface)
 import Error(internalError, EMsg, WMsg, EMsgs(..), ErrMsg(..))
 import Flags(Flags, maxTIStackDepth)
 import Subst
@@ -77,7 +81,11 @@ data TStatePersistent = TStatePersistent {
    tsAllowIncoherent :: Bool,
    tsWarns :: [WMsg], -- accumulated warning messages
    tsUsedPackages :: S.Set Id, -- packages from which symbols were used
-   tsATFCache :: CATFCache
+   tsATFCache :: CATFCache,
+   -- The native module being checked, whose missing provisos are
+   -- recorded instead of reported, and the provisos recorded for it.
+   tsInferTarget :: Maybe Id,
+   tsInferred :: [(Id,[CPred])]
 }
 
 type CATFCache = M.Map (Id, [Type]) Type
@@ -90,6 +98,7 @@ data TStateRecover = TStateRecover {
   tsCurSubst :: !Subst, -- current substitution
   -- stack of bound tyvars (list of lists for stuff bound at each level)
   tsBoundTyVarStack :: [[TyVar]],
+  tsNativeBindings :: [(Id,Id,Type)],
   tsExplPreds :: [[EPred]],
   tsSatStack :: TSSuperSatStack
 }
@@ -155,13 +164,16 @@ initPersistentState flags ai s = TStatePersistent {
     tsAllowIncoherent = ai,
     tsRecoveredErrors = [],
     tsUsedPackages = S.empty,
-    tsATFCache = M.empty
+    tsATFCache = M.empty,
+    tsInferTarget = Nothing,
+    tsInferred = []
   }
 
 initRecoverState :: TStateRecover
 initRecoverState = TStateRecover {
     tsCurSubst = nullSubst,
     tsBoundTyVarStack = [],
+    tsNativeBindings = [],
     tsExplPreds = [],
     tsSatStack = mkSizedStack [mkSizedStack []]
   }
@@ -170,7 +182,8 @@ data TIResult a = TIResult {
     tiResult       :: Either [EMsg] a,
     tiWarnings     :: [WMsg],
     tiUsedPackages :: S.Set Id,
-    tiATFCache     :: CATFCache
+    tiATFCache     :: CATFCache,
+    tiInferred     :: [(Id,[CPred])]
   }
 
 runTI :: Flags -> Bool -> SymTab -> TI a -> TIResult a
@@ -178,7 +191,8 @@ runTI flags ai s m = TIResult {
     tiResult       = mkFinalResult result rec_errors,
     tiWarnings     = tsWarns pState,
     tiUsedPackages = tsUsedPackages pState,
-    tiATFCache     = tsATFCache pState
+    tiATFCache     = tsATFCache pState,
+    tiInferred     = tsInferred pState
   }
   where (result, pState) = runTIState flags ai s m
         rec_errors = tsRecoveredErrors pState
@@ -275,6 +289,22 @@ recordPackageUse Nothing = return ()  -- no package to record
 recordPackageUse (Just pkg) = lift (modify (addPackage pkg))
   where addPackage pkg s = s { tsUsedPackages = S.insert pkg (tsUsedPackages s) }
 
+setInferTarget :: Maybe Id -> TI ()
+setInferTarget t = lift (modify (\s -> s { tsInferTarget = t }))
+
+inferTarget :: TI (Maybe Id)
+inferTarget = lift (gets tsInferTarget)
+
+inferringFor :: Id -> TI Bool
+inferringFor i = maybe False (\t -> getIdBaseString t == getIdBaseString i) <$> inferTarget
+
+recordInferred :: [CPred] -> TI ()
+recordInferred ps = do
+    target <- inferTarget
+    case target of
+      Just i | not (null ps) -> lift (modify (\s -> s { tsInferred = (i,ps) : tsInferred s }))
+      _ -> return ()
+
 recordATFResult :: Id -> [Type] -> Type -> TI ()
 recordATFResult atfId args result =
     lift (modify addATF)
@@ -319,8 +349,44 @@ transSubst f s = s { tsCurSubst = f (tsCurSubst s) }
 updSubst :: (Subst -> Subst) -> TI ()
 updSubst f = modify (transSubst f)
 
+-- Retain the user-facing instance and formal names through inference.
+-- Report them both for unresolved provisos and for otherwise unconstrained
+-- parameters (including kind * which would normally default to unit).
+recordNativeBinding :: Id -> Type -> TI ()
+recordNativeBinding i ty = do
+  t <- apSubTI ty
+  case leftTyCon t of
+    Just (TyCon cls _ (TIstruct (SInterface ps) _))
+      | not (null [() | PINativeIfc _ <- ps]) -> do
+        st <- getSymTab
+        let args = [(i,param,arg) | Just info <- [findType st cls],
+                     (param,arg) <- zip (ti_type_vars info) (tyConArgs t),
+                     not (null (tv arg))]
+        modify (\s -> s {tsNativeBindings = args ++ tsNativeBindings s})
+    _ -> return ()
+
+checkNativeInference :: [TyVar] -> TI ()
+checkNativeInference vs = do
+  recovered <- lift (gets tsRecoveredErrors)
+  args <- gets tsNativeBindings
+  subst <- getSubst
+  -- Error recovery may have returned an unchecked definition. Avoid
+  -- demanding its free type variables, which require a typed tree.
+  let missing = [(i,param) | null recovered, (i,param,t) <- args,
+                 any (`elem` vs) (tv (apSub subst t) ++ tv t)]
+  case missing of
+    (i,param):_ -> err (getPosition i, ENativeInfer
+        ("Cannot infer type parameter " ++ getIdBaseString param ++
+         " of instance " ++ getIdBaseString i ++
+         ". Supply all type arguments or annotate the interface type."))
+    [] -> return ()
+
 getBoundTVs :: TI [TyVar]
 getBoundTVs = gets tsBoundTyVarStack >>= (return . concat)
+
+-- the tvars bound by the top-level definition, e.g. a module's type parameters
+getOuterBoundTVs :: TI [TyVar]
+getOuterBoundTVs = gets tsBoundTyVarStack >>= (return . (\s -> if null s then [] else last s))
 
 -- get just the most recently bound tvars
 getTopBoundTVs :: TI [TyVar]
@@ -651,9 +717,14 @@ findFields struct_ty0 field_id = do
               -- XXX so for now allow this (Bug 1858)
               && isUnqualId field_id
 
-    -- now report the error or the info
+    -- Composite subports of an imported module are selected through
+    -- their receiver, even when their defining package is transitive.
+    -- Keep checking whether the fields were exported.
+    let composite tc = case findType symt tc of
+          Just (TypeInfo _ _ _ (TIstruct (SInterface ps) _) _) -> isPortInterface ps
+          _ -> False
     case (getTInfo struct_ty) of
-      Just (qtc, False, _, _) | ext ->
+      Just (qtc, False, _, _) | ext && not (composite qtc) ->
           err (getIdPosition field_id,
                EFieldsNotImp (pfpString qtc) (getIdQualString qtc))
       Just (qtc, _, False, _) | ext ->
@@ -662,7 +733,9 @@ findFields struct_ty0 field_id = do
           -- report the full type, not just the left constructor
           errorAtId (ENotStruct (pfpString struct_ty)) field_id
       Just (qtc, _, _, Just fs) ->
-          case (findField symt field_id) of
+          let f | composite qtc && isUnqualId field_id = setIdQual field_id (getIdQual qtc)
+                | otherwise = field_id
+          in case (findField symt f) of
             Nothing -> errorAtId (ENotField (pfpString qtc)) field_id
             Just fs ->
                 case [ (i, a, n, pkg) | (FieldInfo { fi_id = i,

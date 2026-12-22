@@ -9,6 +9,7 @@ import Prim
 import ErrorUtil(internalError)
 import PPrint
 import Id
+import FStringCompat(getFString)
 import PreIds
 import Util(itos)
 
@@ -58,6 +59,10 @@ signalNameFromAExpr' (expr@APrim { aprim_prim = prim })
                         (map signalNameFromAExpr' (ae_args expr))
     | otherwise = opToString prim ++ "_" ++
                   connectWith "_" (map signalNameFromAExpr' (ae_args expr))
+-- a read of the wire or register of a native port is named by the port
+signalNameFromAExpr' (AMethCall { ae_objid = obj, ameth_id = meth, ae_args = [] })
+    | Just port <- getIdPortStorage obj,
+      getIdBaseString meth `elem` ["wget", "read", "_read"] = getFString port
 -- omit "_read" on register reads
 signalNameFromAExpr' (expr@AMethCall { })
     | ameth_id expr == idPreludeRead && null (ae_args expr) =

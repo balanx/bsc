@@ -4,10 +4,11 @@
 > module Parser.BSV.CVParser {- (bsvParseString, bsvParseFile) -} where
 
 > import Data.Char
-> import Data.List(mapAccumL, group, groupBy, intercalate, sort, partition, nub)
+> import Data.List(mapAccumL, group, groupBy, intercalate, sort, partition, nub, nubBy)
 > import Data.Maybe
 > import Control.Monad
 > import qualified Data.Set as S
+> import qualified Data.Map as M
 > -- import Debug.Trace
 
 > import Parsec hiding(getPosition)
@@ -20,6 +21,9 @@
 > import Id
 > import CSyntax
 > import CSyntaxUtil
+> import CFreeVars (getFQTyVars, getFVE, getFVR)
+> import CSubst (cSubstN)
+> import CType (cTNum)
 > import qualified VModInfo as V
 > import SchedInfo
 > import PreStrings
@@ -33,6 +37,9 @@
 > import Util
 > import Parser.BSV.CVParserCommon
 > import Parser.BSV.CVParserImperative
+> import Parser.BSV.CVParserPorts
+> import NativePorts (PortKind(..), registerFields, portCall, portId)
+> import PortPaths (stripOperand, traverseQual)
 > import Pragma
 > import SystemVerilogPreprocess(preprocess)
 > import SystemVerilogScanner(scan)
@@ -1262,6 +1269,24 @@ TYPE CLASSES AND INSTANCES
 >        let classQType = CQType context classType
 >        return [ISTypeclassInstance pos classQType functions]
 
+> isSetModuleName :: Attribute -> Bool
+> isSetModuleName (Attribute name _) = getIdString name == "setModuleName"
+
+(* setModuleName = e *) names the native module whose body contains it.
+The evaluator applies it only while that module is generated for its
+arguments. In any other module it is ignored.
+
+> setModuleNameStmt :: Attribute -> SV_Parser [ImperativeStatement]
+> setModuleNameStmt (Attribute name (AVExpr pos e)) = do
+>     owner <- nativeModuleName <$> getState
+>     case owner of
+>       Just i -> return [ISNakedExpr pos (portCall pos "setModuleName"
+>                           [posLiteral pos, stringLiteralAt pos (getIdBaseString i), e])]
+>       Nothing -> do parseWarn (getPosition name, WSetModuleNameIgnored)
+>                     return []
+> setModuleNameStmt (Attribute name _) = failWithErr (getPosition name,
+>     ESetModuleName "Write the name as an expression: (* setModuleName = e *).")
+
 > isClassicDef :: Attribute -> Bool
 > isClassicDef (Attribute name (AVString pos classicText)) =
 >     getIdString name == "bluespec_classic_def"
@@ -1337,21 +1362,26 @@ interface  Top ;
    interface Mid mid2 ;
 endinterface
 
-> pSubinterfacePrototype :: Attributes -> SV_Parser CField
+> pSubinterfacePrototype :: Attributes -> SV_Parser [CField]
 > pSubinterfacePrototype attr =
 >     do
 >        methodPrags <- attributes2IfcPragmas (False,False) attr
 >        --
 >        pKeyword SV_KW_interface <?> "subinterface definition"
 >        ifcType <- pTypeExpr <?> "subinterface type"
->        name <- pIdentifier <?> "subinterface name"
+>        names <- pCommaSep1 pIdentifier <?> "subinterface name"
 >        pSemi
->        return CField { cf_name = name,
->                        cf_pragmas = Just methodPrags,
->                        cf_orig_type = Nothing,
->                        cf_type = CQType [] ifcType,
->                        cf_default = []
->                      }
+>        return [CField name (Just methodPrags) (CQType [] ifcType) [] Nothing | name <- names]
+>
+> pBasicPortPrototype :: Attributes -> SV_Parser [CField]
+> pBasicPortPrototype attrs = do
+>     lookAhead (pKeyword SV_KW_input <|> pKeyword SV_KW_output)
+>     assertEmptyAttributes EAttribsThisDecl attrs
+>     ports <- pPortGroup
+>     pSemi
+>     forM_ ports $ \(PortDecl k _ i _) ->
+>         when (k == PortReg) $ portError i "A composite interface cannot declare 'output reg'."
+>     return (map nativeField ports)
 
 Parse a foreign module port along with its properties
 There are separate entrance points for the different types of ports,
@@ -1554,8 +1584,10 @@ returns a single identifier formed by joining the components with underscores.
 >     do topIfcPragmas <- attributes2IfcPragmas (True,False)  atts
 >        (name, params) <- pTypedefConParams <?> "interface type"
 >        pSemi
->        methods <- many (do  attrs <- pAttributes ;
->                             pMethodPrototype attrs <|> pSubinterfacePrototype attrs)
+>        methods <- fmap concat $ many $ do
+>            attrs <- pAttributes
+>            ((:[]) <$> pMethodPrototype attrs) <|> pSubinterfacePrototype attrs
+>                <|> pBasicPortPrototype attrs
 >        pEndClause SV_KW_endinterface (Just $ iKName name)
 >        return [ISInterface pos name topIfcPragmas params methods]
 
@@ -1772,6 +1804,15 @@ primary with arguments, e.g. prim(a,b,c)
 >--     do args <- many1 (pInParens (pCommaSep pExpression))
 >     do pos <- getPos
 >        amcmrmps <- many1 pPortListArgs
+>        -- Check before cApply discards the parentheses of an empty call.
+>        -- Parenthesizing a value does not change its binding.
+>        case stripOperand e of
+>          CVar i -> do
+>            basic <- basicPorts <$> getState
+>            when (S.member i basic) $
+>                failWithErr (pos, ENativePortType (getIdBaseString i ++
+>                    " is a port. Read it directly without call parentheses."))
+>          _ -> return ()
 >        let ((args, mClock, mReset, mPower),ok) =
 >              case amcmrmps of
 >                    [x] -> (x,True)
@@ -1780,7 +1821,10 @@ primary with arguments, e.g. prim(a,b,c)
 >                               q (x,_,_,_) = x
 >                           in  ((concat (map q xs),Nothing,Nothing,Nothing),
 >                                all p xs)
->            e'' = cApply 17 e args
+>            -- Keep an explicit empty call until field direction is known.
+>            e'' = case (stripOperand e,args) of
+>                    (CSelect {},[]) -> CApply e []
+>                    _ -> cApply 17 e args
 >            e'   = (if isNothing mClock && isNothing mReset && isNothing mPower
 >                            then e''
 >                            else cVApply (idChangeSpecialWires (getPosition e''))
@@ -1851,10 +1895,23 @@ task call
 parse suffix: function call or select or combination thereof
 
 > pPrimaryWithSuffix :: CExpr -> SV_Parser CExpr
-> pPrimaryWithSuffix e =  pPrimaryWithFields e
+> pPrimaryWithSuffix e =  pNativeActuals e
+>                     <|> pPrimaryWithFields e
 >                     <|> pPrimaryWithArgs e
 >                     <|> pPrimaryWithBitSel e
 >                     <|> return e
+
+> -- A single proxy for the result interface leaves the kinds of the
+> -- arguments to the type checker, including numeric typedefs.
+> pNativeActuals :: CExpr -> SV_Parser CExpr
+> pNativeActuals e@(CVar name) = do
+>     pos <- getPos
+>     args <- pTypeParametersNonOptional
+>     instanceExpr <- option e (pPrimaryWithArgs e)
+>     let ifct = cTApplys (cTCon (nativeIfcName name)) args
+>         proxy = CHasType (anyExprAt pos) (CQType [] (TAp (cTCon idStarArg) ifct))
+>     return (portCall pos "withIfcType" [proxy,instanceExpr])
+> pNativeActuals _ = mzero
 
 > -- this returns the position *after* the expression
 > -- (for instance, used in concat to find the position of the commas)
@@ -1955,11 +2012,19 @@ to which we attach those attributes
 
 > pImperativeStmtWithAttrs  :: Attributes -> ImperativeFlags -> SV_Parser [ImperativeStatement]
 > pImperativeStmtWithAttrs orig_atts flags  = do
->     let (classic_defs, atts1) = partition isClassicDef orig_atts
->     classic_stmts <- concat <$> mapM pClassicDefinition classic_defs
+>     let (classic_defs, atts0) = partition isClassicDef orig_atts
+>         (names, atts1) = partition isSetModuleName atts0
+>     classic_defs_stmts <- concat <$> mapM pClassicDefinition classic_defs
+>     named <- concat <$> mapM setModuleNameStmt names
+>     let classic_stmts = classic_defs_stmts ++ named
+>     -- (* setModuleName *) may also end a module body.
+>     endsBody <- if null names || not (null atts1) then return False
+>                 else (lookAhead (pKeyword SV_KW_endmodule) >> return True) <|> return False
 >     (splitness, atts) <- splitInAttributes atts1
->     stmts <-    pImperativeBVI atts flags
+>     stmts <- if endsBody then return [] else
+>                 pImperativeBVI atts flags
 >             <|> pImperativeModule atts flags
+>             <|> pImperativeReg atts flags
 >             <|> pImperativeReturn atts flags
 >             <|> pImperativeFunction atts flags
 >             <|> pImperativeRule atts flags
@@ -1982,6 +2047,7 @@ to which we attach those attributes
 >             <|> pImperativeInstanceDecl atts flags
 >             <|> pImperativeNested atts flags
 >             <|> pAssertionWithLabel atts flags
+>             <|> pImperativeAssign atts flags
 >             <|> pImperativeDeclOrAssignSemi atts flags
 >             -- The following must come after the previous line, because it
 >             -- sometimes deliberately fails, to leave something for them to
@@ -1990,6 +2056,8 @@ to which we attach those attributes
 >             <|> pProperty atts flags
 >             <|> pAssertion atts flags
 >             <?> "statement"
+>     reserved <- modulePorts <$> getState
+>     checkPortShadow reserved stmts
 >     case splitness of
 >       Nothing -> return (classic_stmts ++ stmts)
 >       Just wrapper
@@ -2379,6 +2447,7 @@ must be bound (no mix and match of eq, decl only, bind with the same attrib).
 >     do let ctxt = stmtContext flags
 >        pos <- getPos
 >        pKeyword SV_KW_return
+>        when (nativeModule flags) (nativeBodyError pos)
 >        when (not (allowReturn flags))
 >                 (failWithErr (pos, EForbiddenReturn
 >                               (pvpString (stmtContext flags))))
@@ -2388,7 +2457,7 @@ must be bound (no mix and match of eq, decl only, bind with the same attrib).
 >        pSemi
 >        return [ISReturn pos expr]
 
-> data RuleInterior = RRules [([CSchedulePragma],CRule)] | RBody CExpr
+> data RuleInterior = RRules [([CSchedulePragma],CRule)] | RBody CExpr [ImperativeStatement]
 
 > pImperativeRule :: Attributes -> ImperativeFlags
 >                 -> SV_Parser [ImperativeStatement]
@@ -2416,25 +2485,26 @@ must be bound (no mix and match of eq, decl only, bind with the same attrib).
 >                                               ir <- pImperativeRule as flags
 >                                               return $
 >                                                 case ir of
->                                                   [ISRule _ _ ps r] -> (ps, r)
+>                                                   [ISRule _ _ ps _ r] -> (ps, r)
 >                                                   _ -> internalError "pImperativeRule innards"
 >                                           )
 >                        return (RRules prs)
 >                    <|>
 >                     do actionPos <- getPos
->                        body <- pActionsExprAt actionPos
->                        return (RBody body)
+>                        (body,ss) <- pActionBlockAt actionPos
+>                        return (RBody body ss)
 >                   )
 >        let nameString = getIdString name
 >            nameExpr = stringLiteralAt namePos nameString
 >            (rule,sprags') = case innards of
->             RBody b   -> (CRule rprags (Just nameExpr) conds b, sprags)
+>             RBody b _ -> (CRule rprags (Just nameExpr) conds b, sprags)
 >             RRules psrs ->
 >                   let rs = map snd psrs
 >                       ps = concat(map fst psrs)
 >                   in (CRuleNest  rprags (Just nameExpr) conds rs, ps++sprags)
 >        pEndClause SV_KW_endrule (Just name)
->        return [ISRule rulePos name sprags' rule]
+>        let raw = case innards of RBody _ ss -> Just ss; _ -> Nothing
+>        return [ISRule rulePos name sprags' raw rule]
 
 > getIfWrapperFromAttribute :: Attributes -> Maybe Id
 > getIfWrapperFromAttribute [] = Nothing
@@ -2707,9 +2777,8 @@ Parse a pattern and return it
 >                    <|> pInParens pPattern
 >                   )
 >            return (CPCon constr [pat])
->     <|> do pSymbol SV_SYM_dot
->            var <- pIdentifier
->            return (CPCon constr [CPVar var])
+>     <|> do pat <- pPatternVariable
+>            return (CPCon constr [pat])
 >     <|> return (CPCon constr [])
 
 > pStructOrEnumPatternWith :: Id -> SV_Parser CPat
@@ -2734,6 +2803,11 @@ Parse a pattern and return it
 > pPatternVariable =
 >     do pSymbol SV_SYM_dot
 >        name <- pIdentifier
+>        -- Includes matches in expressions, case arms and rule guards,
+>        -- which need not produce an imperative declaration.
+>        reserved <- modulePorts <$> getState
+>        when (S.member name reserved) $
+>            portError name "A pattern variable cannot shadow a port."
 >        return (CPVar name)
 
 > pFieldPattern :: SV_Parser (Id, CPat)
@@ -3131,6 +3205,7 @@ The same, but reads an output port name instead of a type
 > pImperativeMethod atts flags =
 >     do pos <- getPos
 >        pKeyword SV_KW_method <?> "method"
+>        when (nativeModule flags) (nativeBodyError pos)
 >        when (not (allowMethod flags))
 >                 (failWithErr
 >                  (pos, EForbiddenMethod (pvpString (stmtContext flags))))
@@ -3185,6 +3260,21 @@ The same, but reads an output port name instead of a type
 >                  Just [] -> internalError ("CVParser.imperativeMethod.def: "
 >                                            ++ "sequence returned Just []")
 >        return [ISMethod pos def]
+
+> -- assign lvalue = expr; drives an output of this module or an input of
+> -- an instance. The lvalue is resolved where its type is known.
+> pImperativeAssign :: Attributes -> ImperativeFlags -> SV_Parser [ImperativeStatement]
+> pImperativeAssign atts flags =
+>     do pos <- getPos
+>        pKeyword SV_KW_assign
+>        assertEmptyAttributes EAttribsThisDecl atts
+>        when (not (isModuleContext (stmtContext flags))) $
+>            failWithErr (pos, ENativePortDrive "'assign' is allowed only in a module body.")
+>        lhs <- pExpression
+>        pEq
+>        rhs <- pExpression
+>        pSemi
+>        return [ISAssign pos lhs rhs]
 
 > pImperativeFunction :: Attributes -> ImperativeFlags
 >                     -> SV_Parser [ImperativeStatement]
@@ -3415,6 +3505,7 @@ The same, but reads an output port name instead of a type
 >     do pos <- getPos
 >        primy <- pPrimaryWithSuffix (cVar var)
 >        ((pImperativeWithCallRegWrite flags pos primy >>= noBindAttrs)
+>         <|> (pGroupConnection flags primy >>= noBindAttrs)
 >         <|> (pImperativeWithCallEq flags primy >>= noBindAttrs)
 >         <|> pImperativeWithCallBind bind_atts flags primy
 >         -- Naked expressions are accepted here, so that a helpful error
@@ -3428,7 +3519,19 @@ The same, but reads an output port name instead of a type
 > pImperativeWithExprCall flags pos expr =
 >     do primy <- pPrimaryWithSuffix expr
 >        (pImperativeWithExprRegWrite flags pos primy
+>         <|> pGroupConnection flags primy
 >         <|> pImperativeWithExprNakedExpr flags pos primy)
+>
+> -- PortResolve retains both expressions until imported types and local
+> -- bindings are available. This syntax never looks up mkConnection.
+> pGroupConnection :: ImperativeFlags -> CExpr -> SV_Parser ImperativeStatement
+> pGroupConnection flags lhs = do
+>     pos <- getPos
+>     pSymbol SV_SYM_lt_gt
+>     unless (isModuleContext (stmtContext flags)) $
+>         failWithErr (pos, ENativePortDrive "Use '<>' in a module body.")
+>     rhs <- pExpression
+>     return (ISNakedExpr pos (portCall pos "connectGroups" [lhs,rhs]))
 
 > pImperativeWithCallEq :: ImperativeFlags -> CExpr
 >                       -> SV_Parser ImperativeStatement
@@ -3571,6 +3674,8 @@ The same, but reads an output port name instead of a type
 > pImperativeWithType decl_atts bind_atts flags typ =
 >     do pos <- getPos
 >        vars <- pIdOrTuple
+>        reserved <- modulePorts <$> getState
+>        checkPortShadow reserved [ISDecl pos vars Nothing []]
 >        case (vars) of
 >          Right i -> (pImperativeWithTypeAndVarInst bind_atts flags (Just typ) i)
 >                     <|> doDefault pos vars
@@ -3609,6 +3714,13 @@ The same, but reads an output port name instead of a type
 >             (failWithErr
 >              (pos, EForbiddenLet (pvpString (stmtContext flags))))
 >        vars <- pIdOrTuple
+>        reserved <- modulePorts <$> getState
+>        checkPortShadow reserved [ISDecl pos vars Nothing []]
+>        suffix <- getInput
+>        case (vars,suffix) of
+>          (Right i, SV_Token_Symbol {symbol=SV_SYM_dot}:_) ->
+>              portError i "A field assignment does not declare a name. Omit 'let'."
+>          _ -> return ()
 >        case (vars) of
 >          Right i -> (pImperativeWithTypeAndVarInst bind_atts flags Nothing i)
 >                     <|> doDefault pos vars
@@ -3911,13 +4023,19 @@ XXX to let foo = action ... in BS Classic
 actions without "action .. endaction" (actionBlock and rule body)
 
 > pActionsExprAt :: Position -> SV_Parser CExpr
-> pActionsExprAt pos =
+> pActionsExprAt pos = fst <$> pActionBlockAt pos
+>
+> -- Read checks must run inside the original scopes, before an action
+> -- loop has been compiled into a recursive ActionValue function.
+> pActionBlockAt :: Position -> SV_Parser (CExpr,[ImperativeStatement])
+> pActionBlockAt pos =
 >     do block <- pImperativeNestedActionStmtsAt actionFlags pos
 >        let flags = actionFlags { stmtContext = ISCExpression,
 >                                  functionNameArgs = Nothing,
 >                                  endKeyword = Nothing -- XXX
 >                                }
->        imperativeToCExpr pos flags block
+>        e <- imperativeToCExpr pos flags block
+>        return (e,block)
 
 > pActionValueExpr :: SV_Parser CExpr
 > pActionValueExpr = pActionValueExprMaybeFunction [] Nothing
@@ -4312,32 +4430,34 @@ the ports created for the argument (clock port names, gates, etc.).
 > pModuleBody :: Position -> ISContext -> SV_Parser () ->
 >                (Maybe CType) -> [CSchedulePragma] -> SV_Parser CExpr
 > pModuleBody pos ctxt pModEnd mifct sprags =
->           do let impFlags = (nullImperativeFlags { stmtContext = ctxt,
->                                                    ifcType = mifct,
->                                                    allowEq = True,
->                                                    allowSubscriptAssign =
->                                                                         True,
->                                                    allowFieldAssign = True,
->                                                    allowArrayDecl = True,
->                                                    allowFunction = True,
->                                                    allowBind = True,
->                                                    allowLoops = True,
->                                                    allowConditionals = True,
->                                                    allowNakedExpr = True,
->                                                    allowRule = True,
->                                                    allowMethod = True,
->                                                    allowSubinterface = True,
->                                                    allowModule = True,
->                                                    allowLet = True,
->                                                    -- XXX should "return" be
->                                                    -- XXX something else?
->                                                    allowReturn = True,
->                                                    allowSequence = True,
->                                                    allowProperty = True,
->                                                    allowAssert = True,
->                                                    allowCover = True,
->                                                    allowInst = True })
->              pBody pos pModEnd mifct sprags impFlags
+>     pBody pos pModEnd mifct sprags (moduleFlags ctxt mifct)
+
+> moduleFlags :: ISContext -> Maybe CType -> ImperativeFlags
+> moduleFlags ctxt mifct =
+>     nullImperativeFlags { stmtContext = ctxt,
+>                          ifcType = mifct,
+>                          allowEq = True,
+>                          allowSubscriptAssign = True,
+>                          allowFieldAssign = True,
+>                          allowArrayDecl = True,
+>                          allowFunction = True,
+>                          allowBind = True,
+>                          allowLoops = True,
+>                          allowConditionals = True,
+>                          allowNakedExpr = True,
+>                          allowRule = True,
+>                          allowMethod = True,
+>                          allowSubinterface = True,
+>                          allowModule = True,
+>                          allowLet = True,
+>                          -- XXX should "return" be
+>                          -- XXX something else?
+>                          allowReturn = True,
+>                          allowSequence = True,
+>                          allowProperty = True,
+>                          allowAssert = True,
+>                          allowCover = True,
+>                          allowInst = True }
 
 > pBody :: Position -> SV_Parser () -> (Maybe CType) -> [CSchedulePragma] ->
 >             ImperativeFlags -> SV_Parser CExpr
@@ -4380,13 +4500,445 @@ the ports created for the argument (clock port names, gates, etc.).
 >                  fixIfcPos stmt = stmt
 >              return (map fixIfcPos body)
 
+> -- Only the new declarations have an implicit Bool or the #(width)
+> -- shorthand.  Keep pTypeExpr unchanged for ordinary declarations.
+> pNativePortType :: SV_Parser CType
+> pNativePortType = do
+>     pos <- getPos
+>     -- if, else and end delimit the declarations of a conditional branch.
+>     let named = pIdentifier >> choice [pSymbol SV_SYM_comma, pSymbol SV_SYM_rparen,
+>                                        pSemi, pEq, pPortKeyword,
+>                                        pKeyword SV_KW_if, pKeyword SV_KW_else, pKeyword SV_KW_end]
+>     (try (lookAhead named) >> return (cTCon (setIdPosition pos idBool)))
+>       <|> (pSymbol SV_SYM_hash >>
+>            TAp (cTCon (setIdPosition pos idBit)) <$> pInParens pTypeExpr)
+>       <|> pTypeExpr
+
+> pPortKeyword :: SV_Parser ()
+> pPortKeyword = choice (map pKeyword [SV_KW_input, SV_KW_output, SV_KW_interface, SV_KW_inout])
+
+> pPortNames :: PortKind -> CType -> SV_Parser [PortDecl]
+> pPortNames k t = do
+>     let decl = do
+>           name <- pIdentifier
+>           init <- option Nothing (pEq >> Just <$> pExpression)
+>           when (isJust init && k /= PortReg)
+>                (portError name "Only a register declaration can have an initializer.")
+>           return (PortDecl k t name init)
+>     first <- decl
+>     rest <- many (try (pSymbol SV_SYM_comma >> lookAhead pIdentifier) >> decl)
+>     return (first:rest)
+
+> pPortGroup :: SV_Parser [PortDecl]
+> pPortGroup = do
+>     pos <- getPos
+>     k <- choice [pKeyword SV_KW_input >> return PortIn,
+>                  pKeyword SV_KW_output >> option PortOut (pKeyword SV_KW_reg >> return PortReg),
+>                  pKeyword SV_KW_interface >> return PortGroup,
+>                  pKeyword SV_KW_inout >> failWithErr (pos, ENativePortDecl
+>                      "Bidirectional ports are not supported.")]
+>     t <- if k == PortGroup then pTypeExpr else pNativePortType
+>     let (_,modulePreds) = substMonadType defaultModuleMonadInfo t
+>     unless (null modulePreds) $ failWithErr (pos, ENativePortType
+>         "A module can be passed as a parameter, not as a data port.")
+>     pPortNames k t
+
+> type PortItem = ([(Position,Bool,CExpr)],PortDecl)
+
+> -- if (c) item [else item]. A branch is one item or begin ... end.
+> -- Each port records the conditions of the branches around it.
+> pPortItem :: SV_Parser [PortItem]
+> pPortItem = pPortIf <|> (map ((,) []) <$> pPortGroup)
+>   where
+>     pPortIf = do
+>         pos <- getPos
+>         pKeyword SV_KW_if
+>         cond <- pInParens pExpression
+>         yes <- pBranch
+>         no <- option [] (pKeyword SV_KW_else >> pBranch)
+>         return ([((pos,True,cond):path,d) | (path,d) <- yes] ++
+>                 [((pos,False,cond):path,d) | (path,d) <- no])
+>     pBranch = (pKeyword SV_KW_begin >>
+>                concat <$> manyTill (optional (pSymbol SV_SYM_comma) >> pPortItem) (pKeyword SV_KW_end))
+>               <|> pPortItem
+
+> -- Declarations of one name with the same direction and type are one
+> -- port, present when any of their branches is taken.
+> mergePorts :: [PortItem] -> SV_Parser ([PortDecl], M.Map Id CExpr)
+> mergePorts items = do
+>     let names = nub [i | (_,PortDecl _ _ i _) <- items]
+>         declared = S.fromList names
+>         conds = nubBy (\(a,_,_) (b,_,_) -> a == b) [c | (path,_) <- items, c <- path]
+>     forM_ conds $ \(pos,_,c) ->
+>         unless (S.null (S.intersection declared (snd (getFVE c)))) $
+>             failWithErr (pos, ENativeCondDecl "A port condition can use module parameters, not ports.")
+>     let same (PortDecl k t _ e) (PortDecl k' t' _ e') =
+>             k == k' && t == t' && fmap pvpString e == fmap pvpString e'
+>         lit (_,True,c) = c
+>         lit (pos,False,c) = cVApply (setIdPosition pos idNot) [c]
+>         conj path@((pos,_,_):_) = foldr1 (\a b -> cVApply (setIdPosition pos idAnd) [a,b]) (map lit path)
+>         conj [] = internalError "conditionalPorts: empty path"
+>         disj pos = foldr1 (\a b -> cVApply (prelude_id pos fsOr) [a,b])
+>         port i = do
+>           let uses = [(path,d) | (path,d@(PortDecl _ _ j _)) <- items, j == i]
+>               keys = [[(pos,b) | (pos,b,_) <- path] | (path,_) <- uses]
+>               d = snd (head uses)
+>           when (length uses > 1) $ do
+>             when (any null keys || length (nub keys) /= length keys) $
+>               portError i "Duplicate module parameter or port."
+>             unless (all (same d . snd) uses) $
+>               failWithErr (getPosition i, ENativeCondDecl (getIdString i ++
+>                   ": Ports with the same name must have the same direction and type."))
+>           return (d, if any null keys then Nothing
+>                      else Just (disj (getPosition i) (map (conj . fst) uses)))
+>     ports <- mapM port names
+>     return (map fst ports, M.fromList [(i,c) | (PortDecl _ _ i _, Just c) <- ports])
+
+> -- Declarations of one name with the same direction and types that differ
+> -- under conditions on type parameters are one port of type
+> -- TIf#(c1, t1, TIf#(c2, t2, ...)). Each declaration gets an alias of its
+> -- own type for the module body (see renameBranchPorts).
+> conditionalPorts :: [Id] -> [PortItem] ->
+>                     SV_Parser ([PortDecl], M.Map Id CExpr, [(Id,Id,CType)], BranchPorts)
+> conditionalPorts values items = do
+>     let names = nub [i | (_,PortDecl _ _ i _) <- items]
+>         uses i = [(path,d) | (path,d@(PortDecl _ _ j _)) <- items, j == i]
+>         sameType (PortDecl _ t _ e) (PortDecl _ t' _ e') = t == t' && fmap pvpString e == fmap pvpString e'
+>         kind (PortDecl k _ _ _) = k
+>         typed = [i | i <- names, let us = uses i, length us > 1,
+>                      not (all (sameType (snd (head us)) . snd) us)]
+>     mapM_ (\i -> unless (all ((== kind (snd (head (uses i)))) . kind . snd) (uses i)) $
+>              failWithErr (getPosition i, ENativeCondDecl (getIdString i ++
+>                  ": Ports with the same name must have the same direction."))) typed
+>     (ports,conds) <- mergePorts [(path,d) | (path,d@(PortDecl _ _ i _)) <- items, i `notElem` typed]
+>     typedPorts <- mapM (\i -> typedPort values i (uses i)) typed
+>     -- Keep the declaration order of the port list.
+>     let decls = M.fromList ([(i,d) | d@(PortDecl _ _ i _) <- ports] ++
+>                             [(i,d) | (d@(PortDecl _ _ i _),_,_,_) <- typedPorts])
+>     return ([decls M.! i | i <- names],
+>             M.union conds (M.fromList [(i,c) | (PortDecl _ _ i _,c,_,_) <- typedPorts]),
+>             concat [as | (_,_,as,_) <- typedPorts],
+>             M.fromList [(i,bs) | (PortDecl _ _ i _,_,_,bs) <- typedPorts])
+
+> type BranchPorts = M.Map Id [([(String,Bool)],Id)]
+
+> typedPort :: [Id] -> Id -> [PortItem] ->
+>              SV_Parser (PortDecl, CExpr, [(Id,Id,CType)], [([(String,Bool)],Id)])
+> typedPort values i uses = do
+>     let keys = [[(p,b) | (p,b,_) <- path] | (path,_) <- uses]
+>         pos = getPosition i
+>         onlyTypes = getIdBaseString i ++ ": ports of one name with different types need " ++
+>                     "conditions on type parameters only, such as 'valueOf(n) > 4'."
+>         unsupported = getIdBaseString i ++ ": this condition cannot select the type of " ++
+>                     "a port. Write it with valueOf of type parameters, integer literals, " ++
+>                     "comparisons, '!', '&&' and '||'."
+>         usesValues c = not (S.null (S.intersection (S.fromList values) (snd (getFVE c))))
+>     when (any null keys || length (nub keys) /= length keys) $
+>         portError i "Duplicate module parameter or port."
+>     tys <- forM uses $ \(path,_) -> forM path $ \(p,b,c) ->
+>         case condType c of
+>           _ | usesValues c -> failWithErr (p, ENativeCondDecl onlyTypes)
+>           Just t -> return (if b then t else tNot t)
+>           Nothing -> failWithErr (p, ENativeCondDecl unsupported)
+>     let PortDecl k _ _ _ = snd (head uses)
+>         types = [t | (_,PortDecl _ t _ _) <- uses]
+>         conds = map (foldr1 tAnd) tys
+>         tIf c t e = cTApplys (cTCon (prelude_id pos (mkFString "TIf"))) [c,t,e]
+>         ty = foldr (\(c,t) e -> tIf c t e) (last types) (zip (init conds) types)
+>         aliasId n = setIdBaseString i (getIdBaseString i ++ "$" ++ show n)
+>         aliases = [(aliasId n, i, t) | (n,t) <- zip [0::Int ..] types]
+>         branch (path,_) = [(pvpString c,b) | (_,b,c) <- path]
+>         lit (_,True,c) = c
+>         lit (p,False,c) = cVApply (setIdPosition p idNot) [c]
+>         conj path = foldr1 (\a b -> cVApply (setIdPosition pos idAnd) [a,b]) (map lit path)
+>         present = foldr1 (\a b -> cVApply (prelude_id pos fsOr) [a,b]) (map (conj . fst) uses)
+>         cast x = cVApply (prelude_id pos (mkFString "portCast__")) [x]
+>     inits <- case [e | (_,PortDecl _ _ _ e) <- uses] of
+>         es | all isNothing es -> return Nothing
+>            | all isJust es ->
+>                let xs = [cast (CHasType x (CQType [] t)) | (Just x,t) <- zip es types]
+>                    pick ((path,_),x) e = Cif pos (conj path) x e
+>                in return (Just (foldr pick (last xs) (zip (init uses) (init xs))))
+>            | otherwise -> portError i "Give every declaration of this register an initial value, or none."
+>     return (PortDecl k ty i inits, present, aliases, zip (map branch uses) [a | (a,_,_) <- aliases])
+
+> -- 0/1-valued numeric type for a condition on type parameters.
+> condType :: CExpr -> Maybe CType
+> condType e = case e of
+>     CBinOp l op r -> binary (getIdBaseString op) l r
+>     CApply (CVar f) [l,r] -> binary (getIdBaseString f) l r
+>     CApply (CVar f) [x] | f `qualEq` idNot -> tNot <$> condType x
+>     CCon c [] | c `qualEq` idTrue -> Just (cTNum 1 (getPosition e))
+>               | c `qualEq` idFalse -> Just (cTNum 0 (getPosition e))
+>     _ -> Nothing
+>   where
+>     binary op l r = case op of
+>       "&&" -> tAnd <$> condType l <*> condType r
+>       "||" -> tOr <$> condType l <*> condType r
+>       ">" -> tGt <$> numType l <*> numType r
+>       ">=" -> tGe <$> numType l <*> numType r
+>       "<" -> flip tGt <$> numType l <*> numType r
+>       "<=" -> flip tGe <$> numType l <*> numType r
+>       "==" -> (\a b -> tNot (tNe a b)) <$> numType l <*> numType r
+>       "/=" -> tNe <$> numType l <*> numType r
+>       _ -> Nothing
+>     numType (CApply (CVar v) [CHasType _ (CQType [] (TAp _ t))]) | v `qualEq` idValueOf = Just t
+>     numType (CLit (CLiteral p (LInt (IntLit _ _ n)))) | n >= 0 = Just (cTNum n p)
+>     numType _ = Nothing
+
+> tAnd, tOr, tGt, tGe, tNe :: CType -> CType -> CType
+> tAnd a b = TAp (TAp tMin a) b
+> tOr a b = TAp (TAp tMax a) b
+> -- 1 when a > b, otherwise 0.
+> tGt a b = tAnd (TAp (TAp tSub (TAp (TAp tMax a) b)) b) (cTNum 1 noPosition)
+> tGe a b = tGt (TAp (TAp tAdd a) (cTNum 1 noPosition)) b
+> tNe a b = tAnd (TAp (TAp tSub (TAp (TAp tMax a) b)) (TAp (TAp tMin a) b)) (cTNum 1 noPosition)
+
+> tifApps :: CType -> [(CType,CType,CType)]
+> tifApps (TAp (TAp (TAp (TCon (TyCon i _ _)) c) a) b)
+>     | getIdBaseString i == "TIf" = (c,a,b) : tifApps a ++ tifApps b
+> tifApps (TAp f x) = tifApps f ++ tifApps x
+> tifApps _ = []
+
+> tNot :: CType -> CType
+> tNot x = TAp (TAp tSub (cTNum 1 noPosition)) x
+
+> -- In the module body, a port declared with different types is written in
+> -- a static 'if' whose condition is written as in the port list. There
+> -- the name is the alias with the type of that declaration.
+> renameBranchPorts :: BranchPorts -> [ImperativeStatement] -> SV_Parser [ImperativeStatement]
+> renameBranchPorts branches ss
+>   | M.null branches = return ss
+>   | otherwise = mapM (stmt []) ss
+>   where
+>     stmt ctx (ISIf p [CQFilter c] a b) = do
+>         let t = pvpString c
+>         c' <- expr ctx c
+>         a' <- mapM (stmt ((t,True):ctx)) a
+>         b' <- traverse (mapM (stmt ((t,False):ctx))) b
+>         return (ISIf p [CQFilter c'] a' b')
+>     stmt ctx (ISEqual p (Right i) e) | M.member i branches =
+>         ISEqual p <$> (Right <$> resolve ctx i) <*> expr ctx e
+>     -- A rule action is converted again from its renamed statements, so
+>     -- that an 'if' inside the rule selects the declaration as well.
+>     stmt ctx (ISRule p n ps (Just raw) (CRule rp label qs _)) = do
+>         raw' <- mapM (stmt ctx) raw
+>         qs' <- mapM (traverseQual (expr ctx)) qs
+>         let flags = actionFlags { stmtContext = ISCExpression,
+>                                   functionNameArgs = Nothing, endKeyword = Nothing }
+>         action <- imperativeToCExpr p flags raw'
+>         return (ISRule p n ps (Just raw') (CRule rp label qs' action))
+>     stmt ctx (ISRule p n ps raw r) = do
+>         raw' <- traverse (mapM (stmt ctx)) raw
+>         m <- substitution ctx (S.toList (snd (getFVR r)))
+>         return (ISRule p n ps raw' (cSubstN (M.empty,M.empty,m,M.empty) r))
+>     stmt ctx s = traverseStmt (expr ctx) (mapM (stmt ctx)) s
+>     expr ctx e = do
+>         m <- substitution ctx (S.toList (snd (getFVE e)))
+>         return (cSubstN (M.empty,M.empty,m,M.empty) e)
+>     substitution ctx is =
+>         M.fromList <$> sequence [(,) i . CVar <$> resolve ctx i | i <- is, M.member i branches]
+>     resolve ctx i = case [a | (path,a) <- branches M.! i, all (`elem` ctx) path] of
+>         [a] -> return (setIdPosition (getPosition i) a)
+>         _ -> failWithErr (getPosition i, ENativeCondDecl ("Port " ++ getIdBaseString i ++
+>                " has different types. Use it inside a static 'if' with the condition of its declaration."))
+
+> pImperativeReg :: Attributes -> ImperativeFlags -> SV_Parser [ImperativeStatement]
+> pImperativeReg atts flags = do
+>     pos <- getPos
+>     pKeyword SV_KW_reg
+>     unless (allowBind flags && isModuleContext (stmtContext flags)) $
+>         failWithErr (pos, ENativePortDecl "A reg declaration requires a module body.")
+>     assertEmptyAttributes EAttribsThisDecl atts
+>     t <- pNativePortType
+>     decls <- pPortNames PortReg t
+>     pSemi
+>     return (concatMap (registerDecl Nothing) decls)
+
+> -- A failed speculative parse can add unrelated diagnostics to a later
+> -- error in a legacy module.  Dispatch using only the distinguishing tokens.
+> hasPortHeader :: [SV_Token] -> Bool
+> hasPortHeader (SV_Token_Symbol {symbol=SV_SYM_lparen}:_) = True
+> hasPortHeader (SV_Token_Symbol {symbol=SV_SYM_hash} :
+>                SV_Token_Symbol {symbol=SV_SYM_lparen} : token : _) =
+>     case token of
+>       SV_Token_Id {name="numeric"} -> True
+>       SV_Token_Keyword {keyword=kw} -> kw `elem` [SV_KW_type,SV_KW_string]
+>       _ -> False
+> hasPortHeader (SV_Token_Id {} : SV_Token_Symbol {symbol=SV_SYM_lparen} :
+>                SV_Token_Keyword {keyword=kw} : _) = isPortKeyword kw
+> hasPortHeader _ = False
+
+> isPortKeyword :: SV_Keyword -> Bool
+> isPortKeyword kw = kw `elem` [SV_KW_input, SV_KW_output, SV_KW_interface, SV_KW_inout]
+
+> -- module mkFoo #(Integer n) (input ...): legacy parameter position with a
+> -- native port list.
+> paramsAfterName :: [SV_Token] -> Bool
+> paramsAfterName (SV_Token_Id {} : SV_Token_Symbol {symbol=SV_SYM_hash} :
+>                  SV_Token_Symbol {symbol=SV_SYM_lparen} : rest) =
+>     case closing (1 :: Int) rest of
+>       SV_Token_Symbol {symbol=SV_SYM_lparen} : SV_Token_Keyword {keyword=kw} : _ -> isPortKeyword kw
+>       _ -> False
+>   where closing 0 ts = ts
+>         closing n (SV_Token_Symbol {symbol=SV_SYM_lparen} : ts) = closing (n + 1) ts
+>         closing n (SV_Token_Symbol {symbol=SV_SYM_rparen} : ts) = closing (n - 1) ts
+>         closing n (_ : ts) = closing n ts
+>         closing _ [] = []
+> paramsAfterName _ = False
+
+> isAliasHeader :: [SV_Token] -> Bool
+> isAliasHeader (SV_Token_Id {} : SV_Token_Symbol {symbol=SV_SYM_eq} : _) = True
+> isAliasHeader _ = False
+
+> -- module mkFoo_w8 = mkFoo#(8)(16);
+> -- A fixed name for one configuration of a native module. The alias is a
+> -- parameterless native module whose body is the body of its target, not
+> -- a wrapper around an instance. It keeps the attributes of the target.
+> pNativeAlias :: Position -> Attributes -> ImperativeFlags -> SV_Parser [ImperativeStatement]
+> pNativeAlias pos atts flags = do
+>     when (stmtContext flags /= ISCToplevel) $
+>         failWithErr (pos, ENativeAliasDecl "A module alias must be defined at package scope.")
+>     assertEmptyAttributes EAttribsThisDecl atts
+>     name <- pIdentifier
+>     pEq
+>     target <- pQualIdentifier <?> "module name"
+>     rhs <- pPrimaryWithSuffix (CVar target)
+>     pSemi
+>     let instantiates (CVar i) = i == target
+>         instantiates (CApply (CVar i) _) = i == target
+>         instantiates _ = False
+>     ifct <- case rhs of
+>       CApply (CVar f) [CHasType _ (CQType _ (TAp _ t)),inst]
+>         | f == portId pos "withIfcType", instantiates inst -> return t
+>       inst | instantiates inst -> return (cTCon (nativeIfcName target))
+>       _ -> failWithErr (getPosition rhs, ENativeAliasDecl
+>              "A module alias must instantiate a native module, e.g. 'module mkFoo_w8 = mkFoo#(8)(16);'.")
+>     let (monadType,context) = defaultModuleMonadInfo pos
+>         modType = CQType context (TAp monadType ifct)
+>         prag = Pproperties name [PPNativeModule [] [], PPNativeAlias target]
+>     return [ISModule pos name (Just prag) modType (CClause [] [] rhs)]
+
+> pNativeTypeParam :: SV_Parser (Id,PartialKind)
+> pNativeTypeParam = do
+>     let kind k = optional (pKeyword SV_KW_type) >> return k
+>     k <- choice [pKeyword SV_KW_type >> return PKStar,
+>                  pTheString "numeric" >> kind PKNum,
+>                  pKeyword SV_KW_string >> kind PKStr]
+>     i <- pIdentifier
+>     return (i,k)
+
+> pNativeList :: SV_Parser a -> SV_Parser [a]
+> pNativeList item = pInParens (option [] $
+>     (:) <$> item <*> many (optional (pSymbol SV_SYM_comma) >> item))
+
+> pNativeValueParam :: SV_Parser (Id,CType)
+> pNativeValueParam = do
+>     (param@(i,_),ps) <- pModuleParam
+>     unless (null ps) $ portError i "Use a typed value parameter without Verilog parameter attributes."
+>     return param
+
+> pNativeModule :: Position -> Attributes -> ImperativeFlags -> SV_Parser [ImperativeStatement]
+> pNativeModule pos atts flags = do
+>     when (stmtContext flags /= ISCToplevel) $
+>         failWithErr (pos, ENativePortDecl "A module with ports must be defined at package scope.")
+>     typeParams <- option [] (pSymbol SV_SYM_hash >> pNativeList pNativeTypeParam)
+>     rawParams <- option [] (pNativeList pNativeValueParam)
+>     name <- pIdentifier
+>     (props,sprags) <- attributes2modpprops atts
+>     items <- pInParens $ do
+>         tokens <- getInput
+>         case tokens of
+>           SV_Token_Symbol {symbol=SV_SYM_rparen}:_ ->
+>             portError name "At least one port is required. Use a legacy (Empty) module for a testbench."
+>           _ -> return ()
+>         first <- pPortItem
+>         rest <- many (optional (pSymbol SV_SYM_comma) >> pPortItem)
+>         return (concat (first:rest))
+>     (ports,conds,aliases,branches) <- conditionalPorts (map fst rawParams) items
+>     let (monadType,context) = defaultModuleMonadInfo pos
+>         ifc = nativeIfcName name
+>         (vars,kinds) = unzip typeParams
+>         ifct = cTApplys (cTCon ifc) (map cTVar vars)
+>         mflags = (moduleFlags ISCIsModule (Just ifct)) { nativeModule = True }
+>         params = [(i,fst (substMonadType defaultModuleMonadInfo t)) | (i,t) <- rawParams]
+>         (values,types) = unzip params
+>         varsOf t = getFQTyVars (CQType [] t)
+>         undeclared = S.unions (map varsOf (map snd rawParams ++ [t | PortDecl _ t _ _ <- ports]))
+>                         `S.difference` S.fromList vars
+>         unique _ [] = return ()
+>         unique seen (i:is)
+>           | S.member i seen = portError i "Duplicate module parameter or port."
+>           | otherwise = unique (S.insert i seen) is
+>     unique S.empty (vars ++ values ++ [i | PortDecl _ _ i _ <- ports])
+>     mapM_ (\i -> portError i "Declare this type parameter in the module's '#(...)' list.")
+>           (S.toList undeclared)
+>     extra <- option [] pProvisos
+>     pSemi
+>     let reserved = S.fromList [i | PortDecl _ _ i _ <- ports]
+>         basic = S.fromList [i | PortDecl k _ i _ <- ports, k `elem` [PortIn,PortOut,PortReg]]
+>     updateState (\st -> st {modulePorts = reserved, basicPorts = basic, nativeModuleName = Just name})
+>     stmts <- pImperativeStmts mflags >>= renameBranchPorts branches
+>     updateState (\st -> st {modulePorts = S.empty, basicPorts = S.empty, nativeModuleName = Nothing})
+>     pEndClause SV_KW_endmodule (Just name)
+>     body <- prepareModule True (PendingBody name pos params mflags sprags ports conds aliases stmts)
+>     let polymorphic = nub [t | PortDecl k t _ _ <- ports, k /= PortGroup, not (S.null (varsOf t))]
+>         provided = [t | CPred (CTypeclass c) [t,_] <- extra, c `qualEq` idBits]
+>         bits = [CPred (CTypeclass idBits) [t, cTVar (mk_dangling_id ("$width_" ++ show n) pos)]
+>                  | (t,n) <- zip polymorphic [0::Int ..], t `notElem` provided]
+>         -- The type of a port declared with different types (syntax.md 4.5.4).
+>         tifs = [CPred (CTypeclass (prelude_id pos (mkFString "TIf__")))
+>                   [c, a, b, cTVar (mk_dangling_id ("$tif_" ++ show n) pos)]
+>                 | ((c,a,b),n) <- zip (nub (concat [tifApps t | PortDecl _ t _ _ <- ports])) [0::Int ..]]
+>         modType = CQType (context ++ extra ++ bits ++ tifs) (foldr fn (TAp monadType ifct) types)
+>         clause = CClause (map CPVar values) [] body
+>         regs = [i | PortDecl PortReg _ i _ <- ports]
+>         props' = [PPOutputRegs regs | not (null regs)] ++ filter (/= PPverilog) props
+>         prag = Just (Pproperties name (PPNativeModule vars values : props'))
+>     when (PPverilog `elem` props) $
+>         parseWarn (getPosition name, WNativeSynthesize (getIdBaseString name))
+>     return [ISInterface pos (mkIdK ifc kinds) [PINativeIfc name] vars (map nativeField ports),
+>             ISModule pos name prag modType clause]
+
+> -- The dictionaries of a composite port depend on the imported
+> -- declaration of its interface. Record the module for 'resolvePortTypes'.
+> prepareModule :: Bool -> PendingBody -> SV_Parser CExpr
+> prepareModule top body = do
+>     let groups = [(i,t) | PortDecl PortGroup t i _ <- pendingPorts body]
+>     when (top && not (null groups)) $
+>         updateState (\st -> st {portHeaders =
+>             PortHeader (pendingName body) (pendingParams body) groups : portHeaders st})
+>     finishModule body
+>
+> finishModule :: PendingBody -> SV_Parser CExpr
+> finishModule (PendingBody name pos params flags pragmas ports conds aliases ss) = do
+>     stmts <- if null ports then lowerLegacyBody ss
+>              else nativeModuleBody pos (nativeIfcName name) ports conds aliases (liftModuleParams params ss)
+>     let checks = [ISNakedExpr p (portCall p "checkPortParam"
+>                     [posLiteral p,stringLiteralAt p (getIdBaseString i),cVApply idAsIfc [CVar i]]) |
+>                     not (null ports), (i,_) <- params, let p = getPosition i]
+>     cs <- imperativeToCStmts (stmtContext flags, ifcType flags, filestr flags) (checks ++ stmts)
+>     ms <- cstmtsToCMStmts pragmas cs
+>     let kinds = [(i,k) | PortDecl k _ i _ <- ports]
+>         fixPos (CMinterface (Cinterface _ i ds)) =
+>           let (binds,fields) = registerFields kinds ds
+>           in map CMStmt binds ++ [CMinterface (Cinterface pos i fields)]
+>         fixPos s = [s]
+>     return (Cmodule pos (concatMap fixPos ms))
+
 > pImperativeModule :: Attributes -> ImperativeFlags
 >                   -> SV_Parser [ImperativeStatement]
 > pImperativeModule atts flags =
 >           do pos <- getPos
 >              pKeyword SV_KW_module <?> "module definition"
->              -- jes
->              ( try
+>              tokens <- getInput
+>              when (paramsAfterName tokens) $
+>                failWithErr (pos, ENativePortDecl ("A native module declares its parameters " ++
+>                  "before the module name, e.g. 'module #(numeric w) (Integer n) " ++
+>                  "mkFoo (input #(w) a output #(w) y);'."))
+>              if hasPortHeader tokens then pNativeModule pos atts flags else
+>               if isAliasHeader tokens then pNativeAlias pos atts flags else
+>               ( try
 >                 (do mCMonadType <-
 >                      option Nothing
 >                       (fmap Just (pInBrackets pTypeExpr))
@@ -4420,7 +4972,11 @@ the ports created for the argument (clock port names, gates, etc.).
 >                          context <- fmap (context' ++) (option [] pProvisos)
 >                          pSemi
 >                          let pModEnd = pEndClause SV_KW_endmodule (Just name)
->                          mod <- pModuleBody pos ctxt pModEnd (Just ifcType) sprags
+>                          let mflags = moduleFlags ctxt (Just ifcType)
+>                          stmts <- pImperativeStmts mflags
+>                          pModEnd
+>                          mod <- prepareModule (stmtContext flags == ISCToplevel)
+>                                   (PendingBody name pos params mflags sprags [] M.empty [] stmts)
 >                          let resultType = cTApplys monadType [ifcType]
 >                              (paramIds, paramTypes) = unzip params
 >                              modType = CQType context (foldr fn resultType paramTypes)
@@ -4773,7 +5329,8 @@ parameters to the parsers that might take them.
 >            importPkgs = concat [pkgs | ISImport _ pkgs <- importStmts]
 >            imports = [CImpId False pkg | pkg <- importPkgs]
 >            selfImports = [pkg | pkg <- importPkgs, pkg == name]
->            exportedIds = concat [ids | ISExport _ ids <- exportStmts]
+>            explicit = concat [ids | ISExport _ ids <- exportStmts]
+>            exportedIds = exportNativeIfcs stmtsNoImportsExports explicit
 >            exports = if null exportedIds then Right [] else Left exportedIds
 >            -- endpackage is only required if the package was specified
 >            endpackage = maybe (return ())
@@ -4804,12 +5361,14 @@ Attribute Instances
 > data AttValue = AVNum Position Integer
 >                 | AVString Position String
 >                 | AVList Position [AttValue]
+>                 | AVExpr Position CExpr  -- only (* setModuleName = e *)
 >          deriving (Show)
 
 > instance Eq AttValue where
 >   (==) (AVNum _ i1) (AVNum _ i2)       = (i1 == i2)
 >   (==) (AVString _ s1) (AVString _ s2) = (s1 == s2)
 >   (==) (AVList _ l1) (AVList _ l2)     = (l1 == l2)
+>   (==) (AVExpr _ e1) (AVExpr _ e2)     = (e1 == e2)
 >   (==) _ _                             = False
 
 > data Attribute = Attribute { attr_name :: Id, attr_value :: AttValue }
@@ -4824,6 +5383,7 @@ Attribute Instances
 >   getPosition (AVNum p _) = p
 >   getPosition (AVString p _) = p
 >   getPosition (AVList p _) = p
+>   getPosition (AVExpr p _) = p
 
 parse attributes
 
@@ -4847,7 +5407,9 @@ parse attributes
 >                (pKeyword SV_KW_reset_by >> return "reset_by")
 >               <|>
 >                (pKeyword SV_KW_parameter >> return "parameter")
->        value <- option (AVNum namePos 1) (pEq >> pAttValue)
+>        value <- if name == "setModuleName"
+>                 then pEq >> (AVExpr <$> getPos <*> pExpression)
+>                 else option (AVNum namePos 1) (pEq >> pAttValue)
 >        return (Attribute (mkId namePos (mkFString name)) value)
 
 > pAttributes :: SV_Parser Attributes
@@ -5901,12 +6463,16 @@ parse tokens into CSyntax
 
 > bsvParseTokens :: ErrorHandle -> Flags ->
 >                   String -> String -> [SV_Token] ->
->                   IO (CPackage, [WMsg])
+>                   IO ((CPackage,[PortHeader]), [WMsg])
 > bsvParseTokens errh flags filename defaultPkgName tokens =
 >     do let initPos | null tokens = initialPosition filename
 >                    | otherwise = start_position (head tokens)
->        result <- runParser (pPackageWithWarnings defaultPkgName)
->                  (emptyParserState errh flags) initPos tokens
+>        let parse = do
+>              (pkg, warnings) <- pPackageWithWarnings defaultPkgName
+>              headers <- portHeaders <$> getState
+>              return ((pkg, reverse headers), warnings)
+>            state = emptyParserState errh flags
+>        result <- runParser parse state initPos tokens
 >        case result of
 >          Left  errs         -> bsError errh errs
 >          Right (pkg, warns) -> return (pkg, warns)
@@ -5916,7 +6482,13 @@ tokenize and parse string into CSyntax
 > bsvParseString :: ErrorHandle -> Flags ->
 >                   String -> String -> String ->
 >                   IO (CPackage, TimeInfo, [WMsg])
-> bsvParseString errh flags filename defaultPkgName source =
+> bsvParseString errh flags filename defaultPkgName source = do
+>     (ParsedPackage pkg _,t,ws) <- bsvParseSource errh flags filename defaultPkgName source
+>     return (pkg,t,ws)
+>
+> bsvParseSource :: ErrorHandle -> Flags -> String -> String -> String ->
+>                   IO (ParsedPackage, TimeInfo, [WMsg])
+> bsvParseSource errh flags filename defaultPkgName source =
 >     do
 >       let initpos =
 >               updatePosStdlib (initialPosition filename) (stdlibNames flags)
@@ -5935,11 +6507,11 @@ tokenize and parse string into CSyntax
 parsing is done after we return
 
 >       start flags DFparsed
->       (CPackage name exports imports impsigs fixs defs _, warns)
+>       ((CPackage name exports imports impsigs fixs defs _,headers), warns)
 >            <- bsvParseTokens errh flags filename defaultPkgName tokens
 >       let package = (CPackage name exports imports impsigs fixs defs (map CInclude includes))
 >       t <- vdump errh flags t DFparsed dumpnames package
->       return (package, t, warns)
+>       return (ParsedPackage package headers, t, warns)
 
 wrapper function to allow parsing from TCL for a specific type
 XXX should fixup positions here

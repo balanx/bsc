@@ -15,7 +15,7 @@ import Error(internalError, EMsg, WMsg, ErrMsg(..),
 import Id
 import FStringCompat(FString, getFString)
 import PreStrings(fsEmpty)
-import PreIds(tmpTyVarIds, idPrelude, idPreludeBSV, mk_no)
+import PreIds(tmpTyVarIds, idPrelude, idPreludeBSV, idBits, mk_no)
 import Position(noPosition)
 import Pragma
 import CSyntax
@@ -377,14 +377,16 @@ genDefSign s look currentPkg d@(Cstruct vis ss@(SDataCon i _) ik vs fs _) =
     case look qi of
     Just True -> [(Cstruct vis ss (qualIdK currentPkg s ik) vs (qualFields currentPkg s fs) [], [])]
     _ -> []
-genDefSign s look currentPkg d@(Cstruct vis ss ik vs fs _) =
+genDefSign s look currentPkg d@(Cstruct vis ss ik vs fs ds) =
   let i = iKName ik
+      -- Only deriving(Bits) guarantees declaration-order field packing.
+      bits = [CTypeclass idBits | any (\(CTypeclass c) -> qualEq c idBits) ds]
       qi = qualId currentPkg i
   in
     case look qi of
     Nothing -> []
 --    Just False -> [CItype (qualIdK currentPkg s ik) vs]
-    Just vis' -> [(Cstruct (vis && vis') ss (qualIdK currentPkg s ik) vs (qualFields currentPkg s fs) [], [])]
+    Just vis' -> [(Cstruct (vis && vis') ss (qualIdK currentPkg s ik) vs (qualFields currentPkg s fs) bits, [])]
 genDefSign s look currentPkg (Cclass incoh ps ik vs fds ats fs) =
   let i = iKName ik
       qi = qualId currentPkg i

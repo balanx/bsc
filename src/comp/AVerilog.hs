@@ -24,7 +24,7 @@ import Util
 import FileNameUtil(hasSuf)
 import PFPrint
 import Error(internalError, ErrorHandle)
-import Flags(Flags, removeReg, removeCross, removeInoutConnect, removeUnusedMods,
+import Flags(Flags, removeInoutConnect, removeUnusedMods,
              useDPI, verilogDeclareAllFirst)
 import Id
 import Pragma(PProp(..))
@@ -34,13 +34,38 @@ import Verilog
 import VPrims(vPriEnc,vMux,vPriMux,verilogInstancePrefix)
 import AVerilogUtil
 import InlineReg
-import BackendNamingConventions(isRegInst, isClockCrossingRegInst, isInoutConnect)
+import BackendNamingConventions(isRegInst, inlineReg, regOutputId, isInoutConnect)
 import ForeignFunctions(ForeignFuncMap, mkDPIDeclarations, getForeignFunctions)
 import qualified GraphWrapper as G
 
 --import Debug.Trace
 --import Util(traces)
 
+
+-- Resolve each declared output register through its actual driver, after
+-- ARenameIO and optimization. Use the same instance for every read and
+-- for InlineReg's reset, writes and initialization. Ordinary outputs may
+-- read the same register but remain wires.
+bindOutputRegs :: Flags -> [PProp] -> ASPackage -> (M.Map AId AId, ASPackage)
+bindOutputRegs flags pps pkg
+  | S.null declared = (M.empty, pkg)
+  | otherwise = (targets, aSubst readSubst pkg {
+        aspkg_values = [d | d <- aspkg_values pkg, adef_objid d `S.notMember` declared],
+        aspkg_state_outputs = [(M.findWithDefault i i renamed,t) | (i,t) <- aspkg_state_outputs pkg] })
+  where
+    declared = S.fromList [i | PPOutputRegs os <- pps, i <- os]
+    defs = M.fromList [(i,e) | ADef i _ e _ <- aspkg_values pkg]
+    registers = M.fromList [(regOutputId flags avi,avi_vname avi)
+                           | avi <- aspkg_state_instances pkg, isRegInst avi]
+    driver i = case M.lookup i defs of
+        Just (ASDef _ alias) -> driver alias
+        Just (ASPort _ q) | Just inst <- M.lookup q registers -> (q,inst)
+        _ -> internalError ("Missing register driver for output " ++ getIdString i)
+    bindings = [(o,t,driver o) | (o,t) <- aspkg_outputs pkg,
+                                  S.member o declared, isNotZeroSized t]
+    targets = M.fromList [(inst,o) | (o,_,(_,inst)) <- bindings]
+    renamed = M.fromList [(q,o) | (o,_,(q,_)) <- bindings]
+    readSubst = M.fromList [(q,ASPort t o) | (o,t,(q,_)) <- bindings]
 
 -- ==============================
 -- aVerilog
@@ -58,9 +83,12 @@ import qualified GraphWrapper as G
 -- XXX this function is too big
 aVerilog :: ErrorHandle -> Flags -> [PProp] -> ASPackage -> ForeignFuncMap ->
             IO VProgram
-aVerilog errh flags pps aspack ffmap =
+aVerilog errh flags pps pkg ffmap =
        return (VProgram (map renameInoutPorts mods) dpi_decls comments)
   where
+        (regOutputs,aspack) = bindOutputRegs flags pps pkg
+        regPorts = S.fromList (M.elems regOutputs)
+        native = not (null [() | PPNativeModule {} <- pps])
         vco = flagsToVco flags
         -- look for pass-through comments, taking care of \n
         -- XXX should these attach to the main module instead of the
@@ -128,7 +156,7 @@ aVerilog errh flags pps aspack ffmap =
 
         mainMod = VModule { vm_name = vId mi,
                             vm_comments = [],
-                            vm_ports = groupPorts signal_info args,
+                            vm_ports = groupPorts native signal_info args,
                             vm_body = scan_decl_group ++ module_decls ++
                                       scan_def_group ++ module_defs ++
                                       inst_block_group ++ foreignfunc_block_group }
@@ -235,7 +263,7 @@ aVerilog errh flags pps aspack ffmap =
          inst_inputs, inst_declared_signals, inst_blocks,
          inout_rewire_map,
          inlined_submod_comments)
-             = genInstances errh flags foreignfunc_blocks vDef aspack
+             = genInstances errh flags regOutputs foreignfunc_blocks vDef aspack
 
         -- currently, inst_blocks are only from inlined registers
         -- (the always blocks and initial blocks)
@@ -270,7 +298,7 @@ aVerilog errh flags pps aspack ffmap =
                 filterSharedInout
                   ([ VAInout (vId i) (Just (vId i')) (Just (vSize t))
                          | (i, t, i') <- all_inouts ]) ++
-                [ VAOutput (vId o) (vSize t)
+                [ (if S.member o regPorts then VAOutputReg else VAOutput) (vId o) (vSize t)
                      | (o, t) <- os ] ++
                 scanArgs
 
@@ -300,7 +328,7 @@ aVerilog errh flags pps aspack ffmap =
         -- -----
         -- methods
         (method_output_decls, method_rule_decls, method_def_groups, defmap3) =
-            groupMethodDefs vDef signal_info defmap2
+            groupMethodDefs native vDef signal_info defmap2
 
         -- -----
         -- redeclare module outputs
@@ -378,8 +406,8 @@ aVerilog errh flags pps aspack ffmap =
 -- Using the signal info, convert the portlist into a grouped and
 -- commented port list, for more readable RTL output
 
-groupPorts :: ASPSignalInfo -> [VArg] -> [([VArg], VComment)]
-groupPorts si as =
+groupPorts :: Bool -> ASPSignalInfo -> [VArg] -> [([VArg], VComment)]
+groupPorts native si as =
     let
         -- create pairs of the ports with their name
         named_as = map (\a -> (vidToId (vargName a), a)) as
@@ -427,7 +455,7 @@ groupPorts si as =
         -- ty is the type of the method (action, value, actionvalue)
         -- XXX could sort the ports? (RDY, args, return val, EN)
         mkMethodGroup (i,ty,ps) =
-            (ps, [ty ++ " method " ++ getIdString i])
+            (ps, [methodComment native ty i])
 
         mkClockGroup (clk,ps) =
             (ps, ["oscillator and gates for output clock " ++ getIdString clk])
@@ -453,6 +481,12 @@ groupPorts si as =
 
 
 -- ==============================
+
+-- The methods of a native module are its ports. Name them by direction.
+methodComment :: Bool -> String -> AId -> String
+methodComment True "value" i = "output " ++ getIdString i
+methodComment True _ i = "input " ++ getIdString i
+methodComment False ty i = ty ++ " method " ++ getIdString i
 
 -- produce the decls and assignments for special outputs (clocks and resets)
 -- and return the remaining defs
@@ -491,9 +525,9 @@ groupSpecialOutputDefs vDef si ds =
 --  * decls for internal signals (CAN_FIRE_/WILL_FIRE_)
 --  * group of defs for both outputs and internal signals
 --  * remaining ADefs
-groupMethodDefs :: (ADef -> [VMItem]) -> ASPSignalInfo -> M.Map AId ADef ->
+groupMethodDefs :: Bool -> (ADef -> [VMItem]) -> ASPSignalInfo -> M.Map AId ADef ->
                    ([VMItem], [VMItem], [VMItem], M.Map AId ADef)
-groupMethodDefs vDef si ds =
+groupMethodDefs native vDef si ds =
     let
         getRuleSignals r =
             case (lookup r (aspsi_rule_sched si)) of
@@ -521,7 +555,7 @@ groupMethodDefs vDef si ds =
                 (out_vdecls, out_vdefs) = mkVDeclsAndDefs vDef output_defs
                 (rule_vdecls, rule_vdefs) = mkVDeclsAndDefs vDef rule_defs
                 -- make the method group
-                comment = [ty ++ " method " ++ getIdString i]
+                comment = [methodComment native ty i]
                 -- if (null defs) this returns []
                 g = vGroupWithComment False (out_vdefs ++ rule_vdefs) comment
             in  (out_vdecls ++ odecls, rule_vdecls ++ idecls, g ++ gs,
@@ -782,7 +816,7 @@ filterSharedInout args =
 -- * "ifc args", which are handled like instantiations
 --  XXX should make the return type a structure.
 -- XXX this function is too big
-genInstances :: ErrorHandle -> Flags -> [VMItem] -> (ADef -> [VMItem]) -> ASPackage ->
+genInstances :: ErrorHandle -> Flags -> M.Map AId AId -> [VMItem] -> (ADef -> [VMItem]) -> ASPackage ->
                 ([ADef],    -- filtered (not yet converted) package defs
                  [VMItem],  -- decl groups
                  [VMItem],  -- def groups
@@ -795,7 +829,7 @@ genInstances :: ErrorHandle -> Flags -> [VMItem] -> (ADef -> [VMItem]) -> ASPack
                  [VMItem],  -- always and initial blocks
                  M.Map AId AId, -- inout rewiring map
                  [String])  -- toplevel comments for inlined submodules
-genInstances errh flags ff_blocks vDef aspack =
+genInstances errh flags regOutputs ff_blocks vDef aspack =
     let
 
     -- ----------
@@ -876,11 +910,9 @@ genInstances errh flags ff_blocks vDef aspack =
 
         inlined_reg_instances :: [AVInst]
         noninlined_aspkg_instances :: [AVInst]
-        should_inline x = isRegInst x && ((not (isClockCrossingRegInst x)) || (removeCross flags))
+        should_inline x = M.member (avi_vname x) regOutputs || inlineReg flags x
         (inlined_reg_instances, noninlined_aspkg_instances) =
-            if (removeReg flags)
-            then partition should_inline not_inout_connect_instances
-            else ([], not_inout_connect_instances)
+            partition should_inline not_inout_connect_instances
 
         (inlined_reg_comments, noninlinedreg_comments) =
             let reg_inst_ids = map avi_vname inlined_reg_instances
@@ -895,11 +927,11 @@ genInstances errh flags ff_blocks vDef aspack =
         -- their assignments), and to keep track of any CLK/RSTN uses for
         -- removed unused ports on other modules
         (inlined_reg_blocks, reg_infos) =
-            vInlineReg errh flags inlined_reg_instances
+            vInlineReg errh flags regOutputs inlined_reg_instances
 
         -- generate the reg/wire declarations
         reg_decl_groups =
-            map (mkRegGroup sos sztm inlined_reg_comments) reg_infos
+            map (mkRegGroup regOutputs sztm inlined_reg_comments) reg_infos
 
         -- the input wire decls (to be later assigned to, but not re-declared)
         reg_inputs :: [(AId, [VId])]
@@ -1277,15 +1309,16 @@ mkProbeGroup sos sztm comments_map probe_infos =
         else (decl_ids, [group])
 
 -- create a group of Verilog statements for an inlined register "instantiation"
-mkRegGroup :: [AStateOut] -> SizeAndTypeMap -> [(Id, [String])] ->
+mkRegGroup :: M.Map AId AId -> SizeAndTypeMap -> [(Id, [String])] ->
               RegInstInfo -> VMItem
-mkRegGroup sos sztm comments_map (inst_vid, def_name, _, inps, (out, out_size)) =
+mkRegGroup regOutputs sztm comments_map (inst_vid, def_name, _, inps, (out, out_size)) =
     let
         reg_decl = VMDecl (VVDecl VDReg out_size [VVar out])
         -- if the EN is 0, then D_IN might not be defined!
         -- so have a backup in case the signal is not defined
         inp_decls = map (mkInstInputDeclWithDefault sztm) inps
-        all_decls = (reg_decl : mergeCommonDecl inp_decls)
+        all_decls = [reg_decl | M.notMember (vidToId inst_vid) regOutputs] ++
+                    mergeCommonDecl inp_decls
         comments = lookupWithDefault comments_map [] (vidToId inst_vid)
     in  VMRegGroup inst_vid
                    def_name
@@ -1521,6 +1554,7 @@ bitBlastWrapper name args =
     blast a@(VAInout i net _) = ([a],[(i,Just (VEVar (fromMaybe i net)))])
     blast (VAInput i sz) = splitPort VAInput i sz
     blast (VAOutput i sz) = splitPort VAOutput i sz
+    blast (VAOutputReg i sz) = splitPort VAOutput i sz
 
     splitPort direction i sz =
         let base = map toUpper (getVIdString i)
@@ -1531,7 +1565,6 @@ bitBlastWrapper name args =
             let bits = [mkVId (base ++ "_" ++ itos j) | j <- [0..n]]
             in (map port bits,[(i,Just (VEConcat (map VEVar (reverse bits))))])
           _ -> internalError ("bitBlastWrapper: unexpected range on " ++ getVIdString i)
-
 
 -- ==============================
 

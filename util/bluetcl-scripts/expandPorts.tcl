@@ -37,7 +37,7 @@ proc usage {} {
     puts ""
     puts "      -rename file.tcl - tcl script creating rename pin structure"
     puts "      -makerename      - create empty .rename.tcl file to edit for -rename"
-    puts "      -interface name  - interface which to expand -- defaults to packageName"
+    puts "      -interface name  - interface to expand (default: the module's interface)"
     puts ""
     puts "   i.e."
     puts "   expandPorts.tcl -verilog Block mkBlock"
@@ -100,13 +100,11 @@ set package [lindex $argv 0]
 set module  [lindex $argv 1]
 set verilog [lindex $argv 2]  ;# rename command line "verilog" variable here
 
-# interface may be set by processing args
-if { $interface == "{}" } {
-    set interface $package
-}
-
 bpackage load $package
 module   load $module
+if { $interface == "{}" } {
+    set interface [module ifc $module]
+}
 
 # handy command #2
 set res [portUtil::createExpandedVerilogWrapper $interface $module $verilog]

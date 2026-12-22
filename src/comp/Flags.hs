@@ -154,7 +154,10 @@ data Flags = Flags {
         verilogFilter :: [String],
         warnActionShadowing :: Bool,
         warnMethodUrgency :: Bool,
-        warnUndetPred :: Bool
+        warnUnreadInstanceOutput :: Bool,
+        warnUndetPred :: Bool,
+        specializationMaxDepth :: Int,
+        specializationWarnLimit :: Int
         }
 -- don't derive Show -- it causes an optimized ghc build to take a long time
 --        deriving (Show)

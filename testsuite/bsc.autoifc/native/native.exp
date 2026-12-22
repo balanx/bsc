@@ -1,0 +1,389 @@
+# Native syntax is tested separately from the handwritten baselines.
+source [file join [absolute $srcdir] $subdir .. native_sim.tcl]
+
+compile_verilog_pass_no_warning NativeLocal.bsv mkNativeAdd {-g mkNativeCount -g mkNativeParts -g mkNativeOrder}
+if {$vtest} {
+    find_regexp mkNativeAdd.v {assign sum = a \+ b ;}
+    find_regexp_fail mkNativeAdd.v {RST_N|EN_|RDY_}
+    find_regexp mkNativeCount.v {r_reg <= .*8'd1;}
+    find_regexp_fail mkNativeCount.v {input .*EN_|output .*RDY_}
+}
+native_sim NativeLocalTB {mkNativeAdd mkNativeCount mkNativeParts mkNativeOrder}
+compile_verilog_pass NativeExport.bsv
+
+# Output registers are always part of the port declaration. Only ordinary
+# internal registers follow the inlining option.
+foreach mode {inline-reg no-inline-reg} {
+    erase NativeOutputReg.bo
+    foreach name {mkOutputReg mkOutputRegName mkOutputBits mkLegacyBits mkOutputDomain} {
+        erase $name.v
+    }
+    compile_verilog_pass_no_warning NativeOutputReg.bsv mkOutputReg "-$mode -elab -g mkOutputRegName -g mkOutputBits"
+    if {$vtest} {
+        find_regexp mkOutputReg.v {output reg \[7 : 0\] q;}
+        find_regexp mkOutputReg.v {output reg \[7 : 0\] previous;}
+        find_regexp mkOutputReg.v {output reg seen;}
+        find_regexp mkOutputReg.v {output reg \[7 : 0\] coded;}
+        find_regexp mkOutputReg.v {q <= .*8'd0;}
+        find_regexp mkOutputReg.v {q <= .*q_reg\$D_IN;}
+        find_regexp mkOutputReg.v {assign previous_reg\$D_IN = q ;}
+        find_regexp mkOutputReg.v {assign tap = q ;}
+        find_regexp_fail mkOutputReg.v {assign (q|previous|seen|coded) = |\$Q_OUT|reg \[7 : 0\] q_reg;}
+        find_regexp mkOutputRegName.v {output reg \[7 : 0\] r;}
+        if {$mode eq "no-inline-reg"} {
+            find_regexp mkOutputRegName.v {\.Q_OUT\(r_reg\$Q_OUT\)}
+        } else {
+            find_regexp mkOutputRegName.v {r_reg <= .*8'd1;}
+        }
+        foreach name {mkOutputBits mkLegacyBits} {
+            find_regexp $name.v {input  X_0;}
+        }
+        find_regexp mkOutputBits.v {output reg \[2 : 0\] q;}
+        find_regexp mkOutputBits.v {output Q_2;}
+        find_regexp mkLegacyBits.v {output Y_2;}
+    }
+    native_sim NativeOutputRegTB {mkOutputReg mkOutputBits mkLegacyBits mkOutputDomain}
+}
+
+compile_verilog_pass_warning NativeMissing.bsv G0131 4 mkNativeMissing {-unspecified-to 1}
+if {$vtest} {
+    find_regexp mkNativeMissing.v {assign y = \{ 4'd0, x \} ;}
+    find_regexp mkNativeMissing.v {assign z = \{ 4'hF, x \} ;}
+    find_regexp mkNativeMissing.v {assign flag = 1'd0 ;}
+    find_regexp mkNativeMissing.v {assign f = 5'd1 ;}
+    find_regexp mkNativeMissing.v {assign t = \{ 5'd0, x \} ;}
+}
+
+foreach {variant code} {
+    BAD_ATTR G0064 BAD_CLOCK P0185 CLOCK_CLASH P0183
+    DUPLICATE P0225 INPUT P0226 SHADOW P0225 TUPLE P0225 RULE_LOCAL P0225
+    METHOD P0225 RETURN P0225 LOOP G0129 AFTER_ANY G0129
+    DYNAMIC_IF G0132 IMPLICIT G0133 OVERLAP G0129
+} {
+    erase NativeLocalErrors.bo
+    compile_verilog_fail_error NativeLocalErrors.bsv $code 1 mkBadPorts "-D $variant"
+}
+if {$vtest} {
+    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {y\[3:2\]}
+    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {Previous drive at}
+}
+# A composite port field and a basic port have the same flat name.
+erase NativeLocalErrors.bo
+compile_verilog_fail_error NativeLocalErrors.bsv T0161 1 mkBadPorts {-D FLAT_COLLISION}
+if {$vtest} {
+    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {si\.ready}
+}
+# The diagnostic names both source paths, with the indices of vector elements.
+foreach {variant message} {
+    INDEX_COLLISION     {Ports ci_11_x and ci\[11\]\.x both generate ci_11_x\.}
+    NESTED_COLLISION    {Ports o\.a_b and o\.a\.b both generate o_a_b\.}
+    TWO_INDEX_COLLISION {Ports cv_1_11_x and cv\[1\]\[11\]\.x both generate cv_1_11_x\.}
+} {
+    erase NativeLocalErrors.bo
+    compile_verilog_fail_error NativeLocalErrors.bsv T0161 1 mkBadPorts "-D $variant"
+    if {$vtest} { find_regexp NativeLocalErrors.bsv.bsc-vcomp-out $message }
+}
+# Parameters written after the module name, as in a legacy module.
+erase NativeLocalErrors.bo
+compile_verilog_fail_error NativeLocalErrors.bsv P0225 1 mkBadPorts {-D PARAMS_AFTER_NAME}
+if {$vtest} {
+    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {declares its parameters before the module name}
+}
+# Bidirectional ports are not supported (syntax.md 4.1).
+erase NativeLocalErrors.bo
+compile_verilog_fail_error NativeLocalErrors.bsv P0225 1 mkBadPorts {-D INOUT_PORT}
+if {$vtest} {
+    find_regexp NativeLocalErrors.bsv.bsc-vcomp-out {Bidirectional ports are not supported}
+}
+erase NativeLocalErrors.bo
+compile_verilog_fail_error NativeLocalErrors.bsv T0159 1 {} {-D IMPORT_COLLISION}
+
+# A read sees the final drivers, whether it comes before or after them.
+foreach variant {EARLY EARLY_RULE READ_RANGE DYNAMIC_READ} {
+    erase NativeLocalErrors.bo
+    erase mkBadPorts.v
+    compile_verilog_pass NativeLocalErrors.bsv mkBadPorts "-D $variant"
+}
+
+# Import a compiled, explicitly exported native interface. Check both kinds
+# of parent against the same independently generated Verilog child.
+compile_verilog_pass_no_warning NativeWireLib.bsv mkWireAdd
+compile_verilog_pass_no_warning NativeWire.bsv mkWireParent
+if {$vtest} {
+    find_regexp mkWireParent.v {u\$a, u\$b, u\$sum}
+    find_regexp_fail mkWireAdd.v {EN_|RDY_}
+}
+native_sim NativeWireTB {mkWireAdd mkWireParent mkWireLegacy}
+
+erase NativeLocalErrors.bo
+erase mkBadPorts.v
+compile_verilog_pass NativeLocalErrors.bsv mkBadPorts {-D DYNAMIC_DRIVE}
+# Drop the RTL of the root to force -u to recompile each macro variant.
+erase mkBadWire.v
+compile_verilog_pass NativeWireErrors.bsv mkBadWire {-D ARRAY -D ARRAY_WRITE}
+compile_verilog_pass_no_warning NativeRange.bsv mkRangeUnion {-g mkRangeDynamic -g mkRangeReads}
+native_sim NativeRangeTB {mkRangeUnion mkRangeDynamic mkRangeReads}
+test_c_veri_bsv_multi_options_separately NativeRangeRun mkRangeRun {} {-u}
+
+# Reads of a port are named by the port, not by the wire or register that
+# implements it (syntax.md 5.1). The register keeps its control signals.
+compile_verilog_pass_no_warning NativeNames.bsv mkNames
+if {$vtest} {
+    find_regexp mkNames.v {wire \[7 : 0\] IF_cnt_BIT_0_THEN_x_ELSE_1___d[0-9]+;}
+    find_regexp mkNames.v {assign cnt_reg\$EN = }
+    find_regexp mkRangeReads.v {x_BIT_0_CONCAT_x_BITS_1_TO_0___d[0-9]+}
+    foreach f {mkNames.v mkRangeReads.v mkRangeDynamic.v} {
+        find_regexp_fail $f {_w_wget|cnt_reg_}
+    }
+}
+
+# Classic packages cannot use native modules (T0160).
+compile_verilog_fail_error NativeClassic.bs T0160 2
+if {$vtest} {
+    find_regexp NativeClassic.bs.bsc-vcomp-out {cannot use native modules}
+}
+
+# The rule that drives an instance input is named by the port.
+compile_verilog_pass_no_warning NativeConnect.bsv mkConnect {-show-schedule}
+foreach rule {connect_us_0_a connect_us_1_ci_0_x connect_us_1_ci_1_x connect_p_x connect_p_u_a} {
+    find_regexp mkConnect.sched "^Rule: $rule\$"
+}
+find_regexp_fail mkConnect.sched {port_connect}
+
+compile_verilog_pass NativeScopes.bsv mkScopes
+if {$vtest} {
+    find_regexp_fail mkScopes.v {_w_wget}
+}
+erase NativeScopes.bo
+compile_verilog_fail_error NativeScopes.bsv G0129 1 mkScopes {-D REPEAT}
+
+# The legacy parent and native parent have distinct fixed names.
+erase mkBadWire.v
+erase mkBadMethodRead.v
+compile_verilog_pass_no_warning NativeWireErrors.bsv mkBadMethodRead {-D METHOD_READ}
+if {$vtest} {
+    find_regexp mkBadMethodRead.v {assign get = 8'd0 ;}
+}
+# Only a method of the parent reads the output. It is checked after the
+# interface, so G0134 is not reported.
+erase mkBadMethodRead.v
+erase mkBadMethodRead.v
+compile_verilog_pass_no_warning NativeWireErrors.bsv mkBadMethodRead \
+    {-D METHOD_READ -D METHOD_OUTPUT -warn-unread-instance-output}
+foreach variant {UNUSED RULE_READ ARRAY} {
+    erase mkBadWire.v
+    compile_verilog_pass NativeWireErrors.bsv mkBadWire "-D $variant"
+}
+foreach {variant code} {
+    ALIAS G0129 PARAM G0129
+    CALL T0159 EMPTY_CALL T0159 LET P0225 OUTPUT T0162 RULE_DRIVE P0039
+    DYNAMIC G0132 DYNAMIC_ALIAS G0132 GUARDED G0133 CYCLE G0032 SELF G0032
+} {
+    erase mkBadWire.v
+    compile_verilog_fail_error NativeWireErrors.bsv $code 1 mkBadWire "-D $variant"
+}
+if {$vtest} {
+    find_regexp NativeWireErrors.bsv.bsc-vcomp-out {u\.a = u\.result}
+}
+# A loop of a legacy module that drives a port needs a static condition.
+foreach variant {LEGACY_LOOP {LEGACY_LOOP -D LOOP_WHILE}} {
+    erase NativeWireErrors.bo
+    compile_verilog_fail_error NativeWireErrors.bsv G0132 1 mkBadLoop "-D $variant"
+}
+erase NativeWireErrors.bo
+compile_verilog_pass NativeWireErrors.bsv mkBadLoop {-D LEGACY_LOOP -D LOOP_STATIC}
+if {$vtest} {
+    find_regexp mkBadLoop.v {assign u\$a = 8'd3 ;}
+}
+erase mkBadWire.v
+compile_verilog_pass_warning NativeWireErrors.bsv G0131 1 mkBadWire {-D MISSING}
+if {$vtest} {
+    find_regexp NativeWireErrors.bsv.bsc-vcomp-out {u\.a\[7:4\]}
+}
+erase mkBadWire.v
+compile_verilog_pass_no_warning NativeWireErrors.bsv mkBadWire {-D UNREAD}
+erase mkBadWire.v
+compile_verilog_pass_warning NativeWireErrors.bsv G0134 1 mkBadWire {-D UNREAD -warn-unread-instance-output}
+erase mkBadWire.v
+compile_verilog_pass_no_warning NativeWireErrors.bsv mkBadWire {-D READ -warn-unread-instance-output}
+# A read whose value is never used does not count.
+erase mkBadWire.v
+compile_verilog_pass_warning NativeWireErrors.bsv G0134 1 mkBadWire {-D UNUSED_READ -warn-unread-instance-output}
+
+compile_verilog_pass_no_warning NativeParamsLib.bsv
+compile_verilog_pass_no_warning NativeParams.bsv mkNativeParams
+if {$vtest} {
+    find_regexp_fail mkNativeParams.v {parameter |input .*delta|input .*EN_|output .*RDY_}
+    find_regexp_fail [spec_name {NativeParamsLib::mkOffset|w=8|delta=2}].v {RDY_|EN_}
+}
+native_sim NativeParamsTB {mkNativeParams}
+
+foreach {variant code} {
+    UNDECLARED P0225 DUPLICATE P0225 OMIT_TYPE P0005
+    VALUE_AS_TYPE T0159 PARTIAL T0025 OLD P0005
+    DYNAMIC G0135 DYNAMIC_INTEGER G0135
+    READ_ONLY T0162 BOX G0132 WIDTH T0163 UNKNOWN T0163
+} {
+    erase NativeParamErrors.bo
+    compile_verilog_fail_error NativeParamErrors.bsv $code 1 mkBadParams "-D $variant"
+    if {$vtest && $variant == "DYNAMIC_INTEGER"} {
+        find_regexp NativeParamErrors.bsv.bsc-vcomp-out {u\.delta}
+    }
+}
+if {$vtest} {
+    find_regexp NativeParamErrors.bsv.bsc-vcomp-out {parameter mode of instance u}
+}
+# Reads that come before the drivers see their final values.
+foreach variant {PEEK LOCAL TUPLE RULE} {
+    erase NativeParamErrors.bo
+    erase mkBadParams.v
+    compile_verilog_pass NativeParamErrors.bsv mkBadParams "-D $variant"
+}
+
+compile_verilog_pass NativeOrdering.bsv mkBeforeMarker {-g mkAfterMarker -g mkNoMarker}
+foreach top {mkBeforeMarker mkAfterMarker mkNoMarker} {
+    erase NativeOrdering.bo
+    compile_verilog_fail_error NativeOrdering.bsv G0070 1 $top {-D DYNAMIC}
+    if {$vtest} { find_regexp_fail NativeOrdering.bsv.bsc-vcomp-out {visited rejected branch} }
+}
+
+compile_verilog_pass NativeBoundary.bsv mkBoundary {-g mkEncoded}
+if {$vtest} {
+    find_regexp mkEncoded.v {assign whole = 4'd13 ;}
+    find_regexp mkEncoded.v {assign fields = 4'd13 ;}
+}
+erase NativeBoundary.bo
+compile_verilog_fail_error NativeBoundary.bsv T0159 1 mkEncoded {-D SPLIT_FIELD}
+if {$vtest} { find_regexp NativeBoundary.bsv.bsc-vcomp-out {whole port} }
+foreach {variant code pattern} {
+    FIELD T0159 {whole port}
+    FIELD_REVERSE T0159 {whole port}
+    INPUT_ARG G0135 {mkBoundary\.m\.p\.b}
+    REG_ARG G0135 {mkBoundary\.m\.p\.b}
+    VECTOR_ARG G0135 {mkBoundary\.m\.p\[1\]\.b}
+    TUPLE_ARG G0135 {mkBoundary\.m\.p\.snd}
+    SHADOW_IF P0225 {cannot shadow}
+    SHADOW_CASE P0225 {cannot shadow}
+    SHADOW_RULE P0225 {cannot shadow}
+    CALL T0159 {call parentheses}
+    GROUPED_CALL T0159 {call parentheses}
+    ARG_CALL T0159 {call parentheses}
+    OUT_CALL T0159 {call parentheses}
+    LOCAL_MODULE T0159 {local binding}
+    PACKAGE_MODULE T0159 {does not name the native module}
+    INSTANCE_CALL T0159 {data port}
+    BIT_OVERLAP G0129 {y\[0\]}
+    TWO_DYNAMIC G0129 {y\[3:0\]}
+    INSTANCE_OVERLAP G0129 {us_0\.x}
+    DRIVE_SLICE G0132 {slice bounds}
+} {
+    erase NativeBoundary.bo
+    compile_verilog_fail_error NativeBoundary.bsv $code 1 mkBoundary "-D $variant"
+    if {$vtest} { find_regexp NativeBoundary.bsv.bsc-vcomp-out $pattern }
+}
+
+erase NativeBoundary.bo
+erase mkBoundary.v
+compile_verilog_pass NativeBoundary.bsv mkBoundary {-D EARLY_SLICE}
+
+compile_verilog_pass_no_warning NativeParamClocks.bsv
+if {$vtest} {
+    find_regexp mkNativeClockArgs.v {assign which = b\$y ;}
+    find_regexp [spec_name {NativeParamClocks::mkBuffer|depth=4}].v {assign y = 8'd4 ;}
+}
+foreach {variant code} {MISSING T0108 REVERSE T0020 FIELD T0016} {
+    erase NativeParamClocks.bo
+    compile_verilog_fail_error NativeParamClocks.bsv $code 1 {} "-D $variant"
+}
+
+# Reads through functions, closures and other packages.
+compile_verilog_pass_no_warning NativeReaderLib.bsv
+compile_verilog_pass_no_warning NativeReadRelay.bsv
+compile_verilog_pass_no_warning NativeReaders.bsv mkNativeReaders
+if {$vtest} {
+    find_regexp mkNativeReaders.v {assign y = x ;}
+}
+# The same reads before the drivers.
+foreach variant {RETURNED CALLBACK RELAY LEGACY_CAPTURED MAP FOLD IF_READ GROUP LOOP} {
+    erase NativeReaders.bo
+    erase mkNativeReaders.v
+    compile_verilog_pass NativeReaders.bsv mkNativeReaders "-D $variant"
+}
+
+# Generic reads take the width of each use.
+compile_verilog_pass_no_warning NativeReaderTypes.bsv mkReaderTypes {-g mkReaderCapture}
+if {$vtest} {
+    find_regexp mkReaderTypes.v {assign y = x \+ 8'd1 ;}
+    find_regexp mkReaderTypes.v {assign prev_reg\$D_IN = \{ 8'd0, x \} ;}
+}
+native_sim NativeReaderTB {mkReaderTypes mkReaderCapture}
+foreach variant {INFERRED CALLBACK RULE} {
+    erase NativeReaderTypes.bo
+    erase mkReaderTypes.v
+    compile_verilog_pass NativeReaderTypes.bsv mkReaderTypes "-D $variant"
+}
+foreach variant {CAPTURE_WIDTH CAPTURE_VALUE} {
+    erase NativeReaderTypes.bo
+    erase mkReaderCapture.v
+    compile_verilog_pass NativeReaderTypes.bsv mkReaderCapture "-D $variant"
+}
+
+# The receiver's qualified type determines the result of [].
+foreach container {Vector List ListN Array} {
+    erase NativeSelectable.bo
+    compile_verilog_pass_no_warning NativeSelectable.bsv mkSelectable "-D CONTAINER=$container"
+    if {$vtest} { find_regexp mkSelectable.v {assign y = x ;} }
+    erase NativeSelectable.bo
+    compile_verilog_pass_no_warning NativeSelectable.bsv mkSelectable "-D CONTAINER=$container -D EARLY"
+    if {$vtest} { find_regexp mkSelectable.v {assign y = x ;} }
+}
+
+# A returned closure or a callback stored in a nominal data type reads
+# the port where it is invoked, even across .bo files.
+foreach {enabled compile_ok log_suffix} [list \
+        $vtest compile_verilog_pass_no_warning vcomp \
+        $ctest compile_object_pass ccomp] {
+    if {!$enabled} { continue }
+    foreach p {NativeCallbackBox NativeClosureLib NativeClosureReads} { erase $p.bo }
+    $compile_ok NativeCallbackBox.bsv
+    $compile_ok NativeClosureLib.bsv
+    $compile_ok NativeClosureReads.bsv mkClosureReads
+    if {$log_suffix eq "vcomp"} { native_sim NativeClosureTB mkClosureReads }
+}
+
+# Reads see the final drivers (syntax.md §2.6). Ports are driven with 'assign'.
+compile_verilog_pass_no_warning NativeFinal.bsv mkFinal \
+    {-g mkFinalInstance -g mkFinalBits -g mkFinalStatic -g mkFinalLegacy}
+if {$vtest} {
+    find_regexp mkFinal.v {assign z = x \+ 8'd1 ;}
+    find_regexp mkFinalInstance.v {assign y = x \+ u\$y ;}
+    find_regexp mkFinalBits.v {assign y = 8'd84 ;}
+    find_regexp mkFinalStatic.v {assign y = x ;}
+    find_regexp mkFinalLegacy.v {assign u\$a = r ;}
+}
+foreach {variant code pattern} {
+    CYCLE        G0032 {z}
+    CYCLE_BITS   G0032 {-> y\[1\] \(driven at "NativeFinal.bsv", line 18, column 5\)}
+    STATIC_LATE  G0130 {Port `z' is used during elaboration before it is driven}
+    EQ_OWN       P0226 {driven with 'assign', not '='}
+    EQ_INST      P0226 {driven with 'assign', not '='}
+    WRITE_INST   P0226 {driven with 'assign', not '<='}
+    ASSIGN_VAR   P0226 {'assign' drives an output of this module}
+    ASSIGN_RULE  P0226 {'assign' is allowed only in a module body}
+    ASSIGN_INPUT P0226 {read-only}
+} {
+    erase NativeFinal.bo
+    compile_verilog_fail_error NativeFinal.bsv $code 1 mkFinal "-D $variant"
+    if {$vtest} { find_regexp NativeFinal.bsv.bsc-vcomp-out $pattern }
+}
+# The order of the drives does not change the hardware. Each permutation
+# is compiled in its own directory and simulated for every input.
+if {$vtest} {
+    set script [file join [absolute $srcdir] $subdir check_shuffle.py]
+    if {[catch {exec python3 $script $bsc 2>@1} out]} {
+        verbose -log $out
+        fail "final values do not depend on the statement order"
+    } else {
+        pass "final values do not depend on the statement order"
+    }
+}

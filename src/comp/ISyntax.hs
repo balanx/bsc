@@ -124,7 +124,7 @@ import qualified Data.Generics as Generic
 -- * During iExpand, top-level defs for modules are synthesized
 --   and those defs are replaceds with new defs that are merely
 --   import-BVI of the generated module.
---
+
 data IPackage a
         = IPackage {
               -- package name
@@ -136,6 +136,7 @@ data IPackage a
               -- definition list
               ipkg_defs :: [IDef a],
               -- cache of resolved associated type function applications
+              -- Never store the hash of the package in the package itself.
               ipkg_atf_cache :: IATFCache
           }
      deriving (Eq, Ord, Show, Generic.Data, Generic.Typeable)

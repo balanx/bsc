@@ -28,8 +28,6 @@ namespace eval ::portUtil {
     namespace import ::utils::map_
     namespace import ::utils::map
     namespace import ::utils::tail
-    namespace import ::utils::isNumber
-    namespace import ::utils::zipWith
     namespace import ::utils::ldisplay
     namespace import ::utils::filter
 
@@ -51,7 +49,6 @@ namespace eval ::portUtil {
     variable dbgproc [list]
     variable ports [list]
     variable types [list]
-    variable verilogPins [list]
 
     # get first time
     proc take   { lst }     {  return [lindex $lst 0] }
@@ -122,31 +119,24 @@ namespace eval ::portUtil {
     
 
     ######################################################################
-    # recursively flatten down to a single list of lists
-    proc flattenPinList { lst1 } {
-        variable tmpList [list]
-
-        proc process { lst2 } {
-            if { [isNumber [tail $lst2]] } {
-                variable tmpList
-                lappend tmpList $lst2
-            } else {
-                # flatten each item down one layer
-                map_ portUtil::process $lst2
-            }
+    # Keep logical (positional port) order independent of bit order.
+    # Struct fields have the same order in both. Vector element zero
+    # occupies the low bits and must come last in an MSB-first concat.
+    proc flattenPinList { tree {packed 0} } {
+        if {[llength $tree] == 2 && [string is integer -strict [lindex $tree 1]]} {
+            return [list $tree]
         }
-
-        process $lst1
-        return $tmpList
+        if {[lindex $tree 0] eq "@vector"} {
+            set tree [lrange $tree 1 end]
+            if {$packed} { set tree [lreverse $tree] }
+        }
+        set pins [list]
+        foreach child $tree {
+            lappend pins {*}[flattenPinList $child $packed]
+        }
+        return $pins
     }
 
-
-    proc localName { x } {
-        regsub "(.*::)" $x "" a 
-        return $a
-    }
-
-    ######################################################################
     proc parsePrimary { info name } {
         # Primary {Bit#(numeric type a)} {width 4}
         # Primary {Int#(numeric type n)} {width 32} 
@@ -191,7 +181,6 @@ namespace eval ::portUtil {
         foreach member [getMembers $info] {
             set stype [take   $member]
             set sname [takeAt $member 1]
-            set stype [localName $stype]
             lappend res [expandType $stype "$name\_$sname"]
         }
         return $res
@@ -202,8 +191,8 @@ namespace eval ::portUtil {
         set l [getLength $info]
 	# use join because elem may or may not be a list
         set e [join [getElem "elem" $info]]  
-        set res [list]
-        for {set i 0} {$i<$l} {incr i} {
+        set res [list @vector]
+        for {set i 0} {$i < $l} {incr i} {
             lappend res [expandType $e "$name\_$i"]
         }
         return $res
@@ -214,12 +203,22 @@ namespace eval ::portUtil {
         dbg_indent "expandType"
         dbg "args = $fulltype / $name"
         
-        set info [typeFullAnalysis [join $fulltype]]
+        set t [join $fulltype]
+        set info [type full $t]
         
         set cmd [take $info]
         switch -glob $cmd {
             "Vector"      { set res [parseVector $info $name] }
-            "Struct"      { set res [parseStruct $info $name] }
+            "Alias"       { set res [expandType [lindex $info 2] $name] }
+            "Struct" {
+                # Keep a custom or unknown Bits encoding intact, even if its
+                # width happens to equal the sum of its field widths.
+                if {[lindex [type bitify $t] 0] eq "STRUCT"} {
+                    set res [parseStruct $info $name]
+                } else {
+                    set res [parsePrimary $info $name]
+                }
+            }
             "TaggedUnion" { set res [parseTaggedUnion $info $name] }
             "Enum"        { set res [parseEnum $info $name] }
             "Primary"     { set res [parsePrimary $info $name] }
@@ -232,352 +231,146 @@ namespace eval ::portUtil {
     
     
     ######################################################################
-    ######################################################################
-    ######################################################################
-    # take a members list and return just the methods, flattened, etc
-    #   (so that it matches the port list)
-    
-    proc expandToMethods { item { topname "" } } {
+    # A logical member may have no pins (zero width), or several pins
+    # (split arguments and results). Use the physical pin name for its type.
+    proc typedPort { pin types } {
+        set name [take [getElem port $pin]]
+        if {![dict exists $types $name]} {
+            error "No type for port '$name' in module porttypes"
+        }
+        lappend pin [list type [dict get $types $name]]
+        return $pin
+    }
 
-        dbg_indent "expandToMethods"
-        dbg "args => $topname / [take $item]"
-        dbg "        $item"
-        
-        # each item is
-        # 1) interface => {interface Test7::TestN ifcA}
-        # 2) method    => {method {ActionValue#(void) method1 {Int#(32) Int#(32)}}}
-        set res $item
-        
-        if {[take $item] == "method"} {
-            set outres [lindex $item 1 0]
-            if {$topname == ""} {
-                set name   [lindex $item 1 1]
-            } else {
-                set name   $topname\_[lindex $item 1 1]
+    proc mergeTypesPorts { member port types } {
+        set kind [take $member]
+        set name [lindex $port 2]
+        if {$kind ni {method input output} || [take $port] ne "method"} {
+            error "Cannot match interface member '$member' to port '$port'"
+        }
+        set metadata [lrange $port 3 end]
+        set inputs [take [getElem args $metadata]]
+        set outputs [take [getElem results $metadata]]
+        if {($kind eq "input" && [llength $outputs]) ||
+            ($kind eq "output" && [llength $inputs])} {
+            error "Unexpected direction for $kind '$name'"
+        }
+
+        set res [list $kind $name [lindex $port 3] [lindex $port 4]]
+        set args [list]
+        foreach pin $inputs {
+            lappend args [typedPort $pin $types]
+        }
+        lappend res [list args $args]
+        # Keep the logical ActionValue return type in method comments.
+        # Pin expansion uses the physical payload, including split results.
+        if {$kind eq "method" && [llength $outputs] == 1} {
+            lappend res [list returnType [lindex $member 1 0]]
+        }
+        foreach pin $outputs {
+            set result [typedPort $pin $types]
+            lappend res [list result [take [getElem port $result]] \
+                         [list type [take [getElem type $result]]] [list size [take [getElem size $result]]]]
+        }
+        foreach signal {enable ready} {
+            set pin [take [getElem $signal $metadata]]
+            if {$pin ne ""} {
+                lappend res [list $signal $pin [list type Bit#(1)]]
             }
+        }
+        return $res
+    }
 
-            # if we are here, then there are no more methods below us
-
-            set inlist [lindex $item 1 2]
-            dbg "method fields = $outres / $name / $inlist"
-
-        } elseif {([take $item] == "Interface") || ([take $item] == "interface")} {
-	    set ifctype [lindex $item 1]
-            set name [lindex $item 2]
-            set tpi [typeFullAnalysis $ifctype]
-
-            if {$topname != ""} {
-                set name $topname\_$name
-            }
-
-            dbg "tpi = $tpi"
-
-            # handle vectors of interfaces
-            if [regexp -line {^Vector::Vector} $ifctype match] {
-
-                # Example: {Vector::Vector#(2, AxiDefines::AxiSlave)}
-		# join is needed because the elem may or may not be a list
-                set elem  [join [getElem "elem"   $tpi]]
-                set num   [getElem "length" $tpi]
-
-                dbg "tpi   => $tpi"
-                dbg "elem  => $elem"
-
-                set tpi_elem  [typeFullAnalysis $elem]
-
-                set res [list]
-                for {set i 0} {$i < $num} {incr i} {
-                    lappend res [expandToMethods $tpi_elem $name\_$i]
-                }
-
-            } else {
-            
-                set res [list]
-
-                # now this will be an interface with other interfaces and or methods
-                foreach member [getMembers $tpi] {
-                    dbg "member = $member"
-
-                    if {[take $member] == "interface"} {
-                        # expand sub interfaces
-                        set nextname [lindex $member 2]
-                        set hname $name\_$nextname
-                        set res [concat $res [expandToMethods $member $hname]]
-
-                    } elseif {[take $member] == "method"} {
-                        # we;ve finally hit a method in this interface
-                        lappend res $member
-
-                    } else {
-                        showError "expected either an interface or a method - $member"
+    # Keep logical names separate from Verilog names. Prefixes and renames
+    # affect the latter, while 'module ports' preserves the former at each
+    # level of the interface and at every Vector index.
+    proc mergeFields { info fields types } {
+        set members [dict create]
+        switch [take $info] {
+            Interface {
+                foreach member [getMembers $info] {
+                    switch [take $member] {
+                        interface { set name [lindex $member 2] }
+                        input - output - method { set name [lindex $member 1 1] }
+                        default { error "Unknown interface member '$member'" }
                     }
-                }
-	    }
-
-        } else {
-            showError "I didn't expect to be here!"
-        }
-
-        dbg_undent
-        return $res
-    }
-    
-    # recurse through this list and make a flat list of only methods
-    proc flattenToMethods { lst } { 
-        dbg "flattenToMethods: $lst"
-
-        if {[take $lst] == "method"} {
-            return [list $lst]
-        }
-
-        # if { [isNumber [tail $lst]] } { return [list $lst] }
-
-        set res [list]
-        foreach item $lst {
-            if {[take $lst] == "method"} {
-                lappend res $item
-            } else {
-                set res [concat $res [flattenToMethods $item]]
-            }
-        }
-        return $res
-    }
-    
-    
-    
-    ######################################################################
-    # Fix up the port information for methods
-    # This used to:
-    #  * remove "inhigh" enable signals
-    #  * merge ready signals represented as a separate method into the
-    #    method that it is a ready signal for
-    # Enable signals are now removed by the Bluetcl command and RDY signals
-    # are generally merged, but sometimes they can persist if Bluetcl fails
-    # to find the interface type.  So this now does:
-    #  * flatten the hierarchical info into a flat list
-    #  * merge ready signals (out of paranoia)
-    #
-    # Merging assumes that RDY signals follow the method:
-    #  {method ifcA_method1 {clock default_clock} {reset no_reset} {args {{ifcA_method1_in1 {port ifcA_method1_in1} {size 32}} {ifcA_method1_in2 {port ifcA_method1_in2} {size 32}}}} {enable EN_ifcA_method1}} 
-    # {method RDY_ifcA_method1 {clock no_clock} {reset no_reset} {args {}} {result RDY_ifcA_method1}}
-    
-    proc fixPorts { ports_hier } {
-
-        proc flattenIfcs { fields } {
-	    proc flattenField { field } {
-		set tag [lindex $field 0]
-		if { $tag == "interface" } {
-		    flattenIfcs [lindex $field 2]
-		} else {
-		    # strip out the hierarchical name
-		    #set res [lreplace $field 1 2 [lindex $field 2]]
-		    set res [lreplace $field 1 1]
-		    return [list $res]
-		}
-	    }
-
-	    set res [list]
-	    set max [llength $fields]
-	    for {set i 0} {$i < $max} {incr i} {
-		set field [lindex $fields $i]
-		set res [concat $res [flattenField $field]]
-	    }
-	    return $res
-        }
-
-	# Flatten the port info
-	set ports [flattenIfcs $ports_hier]
-
-	# Merge any ready signals (just in case)
-        set res [list]
-        set max [llength $ports]
-        for {set i 0} {$i < $max} {incr i} {
-            set line1 [lindex $ports $i]
-            if { [expr $i + 1] < $max }  {
-                set line2 [lindex $ports [expr $i + 1]]
-                set method1 [lindex $line1 1]
-                if {[lindex $line2 1] == "RDY_$method1"} {
-                    # extract just the resulting info and merge it in?
-                    
-                    # TODO: assert args = "args"
-                    # move result from line2 into args of line1
-                    lappend line1 [list ready [getElem "result" $line2]]
-                    incr i
+                    dict set members $name $member
                 }
             }
-            
-            lappend res $line1
-        }
-        
-        return $res
-    }
-    
-    ######################################################################
-    # take these two lines and merge the type stuff info theport stuff
-    #   methods => {members {method {Test1a::TS method2 {Int#(32) Int#(32)}}}}
-    #   ports   => method method2 {clock no_clock} {reset no_reset} {args {{method2_in1 {port method2_in1} {size 32}} {method2_in2 {port method2_in2} {size 32}}}} {result method2} {ready amIready}
-    proc mergeTypesPorts { meth portInfo } {
-        dbg "mergeTypesPorts"
-        
-        dbg "arg1 => $meth"
-        dbg "arg2 => $portInfo"
-        
-        if {$meth     == ""} { showError "mergeTypesPorts null \$meth" }
-        if {$portInfo == ""} { showError "mergeTypesPorts null \$portInfo" }
-        
-        if {([take $meth] != "method") || ([take $portInfo] != "method")} { 
-            puts "ERROR: method   = $meth"
-            puts "ERROR: portInfo = $portInfo"
-            showError "non matching methods"
-        }
-        
-        dbg "method arg = $meth"
-        dbg "method prt = $portInfo"
-        
-        set mInfo    [lindex  $meth 1]
-        set res      [lrange  $portInfo 0 3]  ;# TODO is there more ?
-        set args     [take    [getElem "args" $portInfo]]
-        
-        set outtype  [lindex $mInfo    0]
-        set mname    [lindex $mInfo    1]
-        set intypes  [lindex $mInfo    2]
-        
-        ########################################
-        # update each argument to add the proper type information
-        set arglist [list]
-        foreach arg $args {
-            if {$arg != {} } {
-                # only one type per args, there should be one type per individual arg
-                lappend arg [list type [take $intypes]]   ;# get first entry onto arglist
-                lappend arglist $arg
-                set intypes [tail $intypes]               ;# shift that entry off
+            Vector {
+                set elem [take [getElem elem $info]]
+                for {set i 0} {$i < [getLength $info]} {incr i} {
+                    dict set members $i [list interface $elem $i]
+                }
             }
+            default { error "Expected an interface or Vector, got '$info'" }
         }
-        lappend res [list args $arglist]
-        
-        ########################################
-        set enable  [getElem "enable" $portInfo]
-        if { $enable != "" } {
-            lappend res [list enable $enable [list type "Bit\#(1)"]]
-        }
-        
-        ########################################
-        set result  [getElem "result" $portInfo]
-        if { $result != "" } {
-            # arg1 => method {ActionValue#(Bit#(4)) method9 Bit#(4)}
-            # arg2 => method ifcB_method9 ........{args} {result ifcB_method9}
-            
-            # let's add a size parameter here to make this more complete at this level
-            # make sure both exist... if no type then make it void
-            # parse out ActionValues
-            if {[regexp {ActionValue\#\((.+)\)} $outtype match datatype]} {
-                set ft [typeFullAnalysis $datatype]
-                set size [getWidth $ft]
-            } elseif {$outtype == "" } {
-                set outtype "void"
-                set size 0
+
+        set res [list]
+        foreach field $fields {
+            set name [lindex $field 1]
+            if {![dict exists $members $name]} {
+                error "No declaration for module member '$name' in [lindex $info 1]"
+            }
+            set member [dict get $members $name]
+            if {[take $field] eq "interface" && [take $member] eq "interface"} {
+                set child [typeFullAnalysis [lindex $member 1]]
+                lappend res {*}[mergeFields $child [lindex $field 2] $types]
             } else {
-                set ft [typeFullAnalysis $outtype]
-                set size [getWidth $ft]
+                lappend res [mergeTypesPorts $member $field $types]
             }
-            
-            lappend res [list result $result [list type $outtype] [list size $size]]
         }
-        
-        ########################################
-        set ready  [getElem "ready" $portInfo]
-        if { $ready != "" } {
-            lappend res [list ready $ready [list type  "Bit\#(1)"]]
-        }
-        
-        dbg_undent
         return $res
     }
-    
-    
-    ######################################################################
-    # % map_ puts [lindex $res2 0 1]
-    # 
-    # method method2 {clock no_clock} {reset no_reset} {args {{method2_in1 {port method2_in1} {size 32}} {method2_in2 {port method2_in2} {size 32}}}} {result method2}
-    # method RDY_method2 {clock no_clock} {reset no_reset} {args {}} {result RDY_method2}
-    # method method3 {clock default_clock} {reset no_reset} {args {{method3_in1 {port method3_in1} {size 32}} {method3_in2 {port method3_in2} {size 12}}}} {enable EN_method3}
-    # method RDY_method3 {clock no_clock} {reset no_reset} {args {}} {result RDY_method3}
-    #
-    # % map_ puts [getMembers [type full $package]]
-    #
-    # method {Test1a::TS method2 {Int#(32) Int#(32)}}
-    # method {ActionValue#(void) method3 {Int#(32) Test1a::TS}}
-    
+
     proc mergePortAndTypeInfo { package module } {
-        variable debug
-        # first expand types down to methods... but don't expand structure, etc just yet
-        if { [catch "typeFullAnalysis $package"  fulltype] } {
-            error "Cannot find the interface \"$package\" for analysis"
+        set info [typeFullAnalysis $package]
+        set types [dict create]
+        foreach pair [module porttypes $module] {
+            dict set types [take $pair] [lindex $pair 1]
         }
-        if { [lindex $fulltype 0] != "Interface" } {
-            error "\"$package\" does not appear to be of type interface" 
-        }
-
-        set members  [getMembers $fulltype] 
-        # members is a list of one of these
-        # 1) interface => {interface Test7::TestN ifcA}
-        # 2) method    => {method {ActionValue#(void) method1 {Int#(32) Int#(32)}}} 
-        set methodsT  [map portUtil::expandToMethods $members]
-        set methods   [portUtil::flattenToMethods $methodsT]
-        
-        if {$debug} {
-            puts "/* ========== methods =========="
-            map_ puts $methods
-            puts "*/"
-        }
-        
-        # collect all the ports we have, merge them so they line up 
-        set modinfo   [module ports $module]
-        set origports [lindex $modinfo 0 1]
-        set ports     [fixPorts $origports]
-
-
-        ############################################################
-        if {$debug} {
-            puts "/* ========== ports =========="
-            map_ puts $ports
-            puts "*/"
-        }
-        
-        # merge them into one list so I know what port is what type
-        # if method returns a vector, then yikes,, expand out this method to sequential ports
-        if {[llength $methods] != [llength $ports]} {
-            puts "// METHODS"
-            map_ puts $methods
-            puts "// PORTS"
-            map_ puts $ports
-            showError "unexpected methods / ports array length mismatch! [llength $methods] [llength $ports]"
-        }
-
-        set portInfo [zipWith portUtil::mergeTypesPorts $methods $ports]
-        
-        # add extra pins onto the end (parameters that are not part of methods, etc)
-        # these are wires, treated as inputs only ?  what about interface parameters ?
-
-        return $portInfo
+        set fields [take [getElem interface [module ports $module]]]
+        return [mergeFields $info $fields $types]
     }
-    
-    ######################################################################
-    proc createExpandedPins { item } {
-        proc renamePin { pin } {
-            global renameList
-            set newname [getElem $pin $renameList]
-            if {$newname != ""} {
-                return $newname
-            } else {
-                return $pin
-            }
-        }
 
-        set enable [getElem "enable" $item]
-        set ready  [getElem "ready"  $item]
-        set result [getElem "result" $item]
-        set args   [take [getElem "args" $item]]
+    # Keep the existing per-result list shape for users of the merged data.
+    proc getResults { item } {
+        set results [list]
+        foreach field [lrange $item 2 end] {
+            if {[take $field] eq "result"} { lappend results [tail $field] }
+        }
+        return $results
+    }
+
+    ######################################################################
+    proc renamePin { pin } {
+        global renameList
+        set newname [getElem $pin $renameList]
+        if {$newname ne ""} { return $newname }
+        return $pin
+    }
+
+    # The physical result of an ActionValue already has its payload type.
+    # A custom Bits encoding may not have the sum of its members' widths.
+    # Keep that physical pin packed instead of truncating a concatenation.
+    proc expandDataPin { direction pin metadata } {
+        set size [take [getElem size $metadata]]
+        set type [take [getElem type $metadata]]
+        set name [renamePin $pin]
+        set expanded [expandType $type $name]
+        set total 0
+        foreach field [flattenPinList $expanded] {
+            incr total [lindex $field 1]
+        }
+        if {$total != $size} { set expanded [list $name $size] }
+        return [list $direction [list $pin $size] [list $expanded]]
+    }
+
+    proc createExpandedPins { item } {
+        set metadata [lrange $item 2 end]
+        set enable [getElem "enable" $metadata]
+        set ready  [getElem "ready"  $metadata]
+        set args   [take [getElem "args" $metadata]]
         
         set res [list]
         
@@ -597,41 +390,13 @@ namespace eval ::portUtil {
             lappend res [list "input" [list $pin 1]  [list [list $outpin 1]]]
         }
         
-        if {$result != ""} {
-            # {result ifcA_method2 {type Int#(32)} {size 32}}
-	    # join is needed because type may or may not be a list
-	    # (Maybe#(Bool) vs. {Vector#(32, Bool)}).  We want to pass
-	    # just the type string -- without braces -- to expandType.
-            set type     [join [getElem "type" $result]]
-            set size     [getElem "size" $result]
-            set pin      [take $result]
-
-            set outpin   [renamePin $pin]
-            dbg "result type is $type"
-            dbg "   length = [llength $type] / [lindex $type 0]"
-            if {[regexp -line {^\{*ActionValue\#\((.+)\)\}*$} $type match val]} {
-                set newpins  [expandType $val $outpin]
-            } else {
-                set newpins  [expandType $type $outpin]
-            }
-
-            dbg "createExpandedPins: $pin $size"
-            lappend res [list "output" [list $pin $size] [list $newpins]]
+        foreach result [getResults $item] {
+            lappend res [expandDataPin output [take $result] [tail $result]]
         }
-        
         foreach arg $args {
-            # methods
-            # {{ifcB_method9_in1 {port ifcB_method9_in1} {size 4} {type Bit#(4)}}}
-            set size     [getElem "size" $arg]
-            set type     [getElem "type" $arg]
-            set pin      [getElem "port" $arg]
-            if { $size >= 1 } {
-                set outpin   [renamePin $pin]
-                set newpins  [expandType $type $outpin]
-                lappend res [list "input" [list $pin $size] [list $newpins]]
-            }
+            lappend res [expandDataPin input [take [getElem port $arg]] $arg]
         }
-        
+
         # return { original expanded }
         return [list $item $res]
     }
@@ -646,15 +411,15 @@ namespace eval ::portUtil {
     # this only works on merged list:
     proc listMethodInfo { item } {
         set meth   [takeAt $item 1]
-        set enable [getElem "enable" $item]
-        set ready  [getElem "ready"  $item]
-        set result [getElem "result" $item]
+        set metadata [lrange $item 2 end]
+        set enable [getElem "enable" $metadata]
+        set ready  [getElem "ready"  $metadata]
         
         set res [list]
         
         ########################################
         lappend res "  // ===================="
-        lappend res "  // Method = $meth"
+        lappend res "  // [string totitle [take $item]] = $meth"
         if {$ready != ""} {
             set type [getElem "type" $ready]
             lappend res  [format "  //   ready  => %-20s %3d   %s"  [take $ready] 1 $type]
@@ -667,16 +432,15 @@ namespace eval ::portUtil {
         }
         
         ########################################
-        if {$result != ""} {
-            set type [getElem "type" $result]
-            # puts [type full $type]
+        foreach result [getResults $item] {
+            set type [getElem returnType $metadata [getElem type $result]]
             set size [getElem "size" $result]
             if {$size == ""} { set size 0 }
             lappend res [format "  //   result => %-20s %3d   %s"  [take $result] $size $type]
         }
 
         ########################################
-        set args [take [getElem "args" $item]]
+        set args [take [getElem "args" $metadata]]
         if {$args != ""} {
             foreach inp $args {
                 set port [getElem "port" $inp]
@@ -692,7 +456,7 @@ namespace eval ::portUtil {
     ######################################################################
     # change this hierarchy of pins into a verilog concat statement
     proc toVerilogConcat { pins } {
-        set lst [flattenPinList $pins]
+        set lst [flattenPinList $pins 1]
         set res [list]
         foreach pin $lst {
             lappend res [take $pin]
@@ -758,30 +522,11 @@ namespace eval ::portUtil {
     ######################################################################
     proc createExpandedVerilogWrapper { package module verilog } {
         
-        # read verilog file to get final pin information
-        if { 1 } {
-            variable verilogPins
-            
-            if {[file exists $verilog] == 0} {
-                showError "verilog file '$verilog' doesn't exist"
-            }
-            set fp [open $verilog "r"]
-            while { [gets $fp line] } {
-                if [regexp -line {^// ([\w_]+)\s+(I|O)\s+(\d+)} $line match pin dir sz] {
-                    lappend verilogPins $pin
-                } elseif [regexp -line {^module ([\w_]+)\(} $line match pin] {
-                    variable module 
-                    set module $pin
-                }
-            }
-            close $fp;
+        # Pin names and types come from the elaborated module. A Verilog
+        # header can be absent or formatted differently.
+        if {![file exists $verilog]} {
+            showError "verilog file '$verilog' doesn't exist"
         }
-        
-        # walk port info, when ports are pimary types, just match one to one
-        # when port is a different type, expand it and connect pin in bsv verilog
-        # to each individual field in top layer bsv..
-        
-        # this is one structure with pin and type information
         set normalPortInfo     [portUtil::mergePortAndTypeInfo   $package $module ]
         set expandedPortInfo   [map portUtil::createExpandedPins $normalPortInfo]
         
@@ -808,8 +553,7 @@ namespace eval ::portUtil {
         set modport   [list]
         set includeWires [list]
         set includeRenames [list]
-        set modPort [list]
-        set oldPort [list]
+        set oldport [list]
         
         # this is all the extra pins not part of "methods", clocks, reset, etc
         set modulePins [portUtil::getClockRstParamPins $module]
@@ -849,7 +593,7 @@ namespace eval ::portUtil {
                     }
                 }
                 "port" {
-                    set name [lindex $pin 1]
+                    set name [take [getElem port [lrange $pin 2 end]]]
                     set size [portUtil::getElem "size" $pin]
                     set oname [renamePin $name]
                     if { $size >= 1 } { 
@@ -884,111 +628,52 @@ namespace eval ::portUtil {
             set portio       [concat $portio       "\n" $i ]
             set includeWires [concat $includeWires "\n" $i ]
             
-            set expandedFrom [list]
             foreach pins $newi {
-                set dir      [lindex $pins 0]
-                set oldpin   [lindex $pins 1 0]
-                set oldSize  [lindex $pins 1 1]
-                set newpins  [lindex $pins 2]
-                
-                # don't forget about Bit#(0) and void
+                lassign $pins dir source newpins
+                lassign $source oldpin oldSize
                 if {$oldSize <= 0} { continue }
 
-                # connect original (old) pin to concat of new pins...
-                # returns list of {pinname size}
-                set flatlist  [flattenPinList $newpins]
-                set flatlist  [filter portUtil::sizeGtZero $flatlist]
-                set pinsonly  [map portUtil::take $flatlist]
-
-                # create expanded {newpin, size}
-                set renamedPins [map portUtil::renamePin $pinsonly]
-
-                # for wrapper
-                set newgroup [join $renamedPins ","] 
-                if { [regexp {,} $newgroup] } {
+                set packed [filter portUtil::sizeGtZero [flattenPinList $newpins 1]]
+                set names [map portUtil::renamePin [map portUtil::take $packed]]
+                set newgroup [join $names ","]
+                if {[llength $names] > 1} {
                     lappend modport "   .$oldpin\( { $newgroup } \)"
                 } else {
                     lappend modport "   .$oldpin\( $newgroup \)"
                 }
-                
-                # for include file
                 lappend oldport "   .$oldpin\( $oldpin \)"
-                
-                # now expand each new pin out for new top level verilog block
-                set pinlst [portUtil::flattenPinList $newpins]
-                
-                if {$oldpin != $newgroup} {
-                    lappend includeWires   "  wire   [makeRange $oldSize]$oldpin;"
 
-                    if {$dir == "output"} {
-
-                        ########################################
-                        # blow out all 
-                        set h [expr $oldSize - 1]
-                        foreach i $flatlist {
-                            dbg "i = $i"
-                            set name [take $i]
-                            set size [tail $i]
-                            set l [expr $h - $size + 1]
-                            lappend includeRenames "  assign $name = $oldpin\[$h:$l\];"
-                            lappend expandedFrom $oldpin\[$h:$l\]
-                            set h [expr $h - $size]
-                        }
-                        # lappend includeRenames "  assign { $newgroup } = $oldpin ;"
-                    } else {
-
-                        ########################################
-                        # blow out all new pins 
-                        set h [expr $oldSize - 1]
-                        foreach i $flatlist {
-                            dbg "i = $i"
-                            set name [take $i]
-                            set size [tail $i]
-                            set l [expr $h - $size + 1]
-                            lappend includeRenames "  assign $oldpin\[$h:$l\] = $name;"
-                            lappend expandedFrom ""
-                            set h [expr $h - $size]
-                        }
-                        # lappend includeRenames "  assign { $newgroup } = $oldpin ;"
-                        # kusp 8887771507
-
+                set slices [dict create]
+                if {$oldpin ne $newgroup} {
+                    lappend includeWires "  wire   [makeRange $oldSize]$oldpin;"
+                    set high [expr {$oldSize - 1}]
+                    foreach field $packed {
+                        lassign $field name size
+                        set low [expr {$high - $size + 1}]
+                        dict set slices $name "$oldpin\[$high:$low\]"
+                        set high [expr {$low - 1}]
                     }
-
-                } else {
-                    lappend expandedFrom   ""
                 }
-                
-                # lappend includeRenames ""
 
-                ########################################
-                foreach pin $pinlst {
-                    
-                    # this is an output pin, flattened good
-                    # for portio declaration for now
-                    set name [lindex $pin 0]
-                    set size [lindex $pin 1]
-                    
-                    if { $size >= 1 } {
-                        set oname [renamePin $name]
-                        
-                        # create include file lines
-                        lappend portlist  $oname
-                        
-                        set fromComment   [take $expandedFrom]
-                        set expandedFrom  [tail $expandedFrom]
-                        
-                        if {$fromComment != ""} {
-                            set fromComment "  // $fromComment"
+                foreach field [flattenPinList $newpins] {
+                    lassign $field name size
+                    if {$size <= 0} { continue }
+                    set oname [renamePin $name]
+                    lappend portlist $oname
+                    set fromComment ""
+                    if {[dict exists $slices $name]} {
+                        set slice [dict get $slices $name]
+                        if {$dir eq "output"} {
+                            lappend includeRenames "  assign $oname = $slice;"
+                            set fromComment "  // $slice"
+                        } else {
+                            lappend includeRenames "  assign $slice = $oname;"
                         }
-                        
-                        lappend portio "  $dir  [makeRange $size]$oname;$fromComment"
-                        
-                        dbg "size = $size for $oname"
-                        if {$dir == "output"} {
-                            lappend wires "  wire   [makeRange $size]$oname;$fromComment"
-                        }
-                        lappend includeWires "  wire   [makeRange $size]$oname;$fromComment"
                     }
+                    set decl "[makeRange $size]$oname;$fromComment"
+                    lappend portio "  $dir  $decl"
+                    if {$dir eq "output"} { lappend wires "  wire   $decl" }
+                    lappend includeWires "  wire   $decl"
                 }
             }
             lappend portio ""

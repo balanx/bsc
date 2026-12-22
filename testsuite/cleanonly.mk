@@ -28,6 +28,7 @@ TRYDELFILES = $(wildcard \
 	*-out \
 	*.out \
 	*.v \
+	*.vlist \
 	*.final-state \
 	sys* \
 	mk* \

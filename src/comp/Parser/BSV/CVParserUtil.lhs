@@ -15,6 +15,7 @@ it parses, rewind to before the terminator and return the list so far
 >                ISPatEq _ _ _    -> True
 >                ISEqual _ _ _    -> True
 >                ISUpdate _ _ _   -> True
+>                ISAssign _ _ _   -> True
 >                ISFunction _ _ _ -> True
 >                ISFor _ init _ inc body -> stmtsAreNonMonadic init &&
 >                                            stmtsAreNonMonadic inc  &&

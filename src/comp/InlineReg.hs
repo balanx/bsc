@@ -21,15 +21,20 @@ import BackendNamingConventions
 -- ==============================
 -- Inline registers
 
+-- Register reads and writes share this destination. A native output
+-- register uses its port directly, keeping its instance name for EN/D_IN.
+type RegOutput = AVInst -> AId
+
 -- returns:
 --  * the always blocks for handling the inlined registers, and
 --  * info on the signals for each register (used by AVerilog):
 --      * the name of the instance
 --      * the list of inputs and their sizes
 --      * the output, to be declared "Reg" and its size
-vInlineReg :: ErrorHandle -> Flags -> [AVInst] -> ([VMItem], [RegInstInfo])
-vInlineReg errh flags avis =
+vInlineReg :: ErrorHandle -> Flags -> M.Map AId AId -> [AVInst] -> ([VMItem], [RegInstInfo])
+vInlineReg errh flags outputs avis =
     let
+        dest avi = M.findWithDefault (mkQOUT avi) (avi_vname avi) outputs
         vco = flagsToVco flags
         -- separate the RegAs from the RegN and RegUN
         (regas, regns_and_reguns) = partition isRegA avis
@@ -38,23 +43,23 @@ vInlineReg errh flags avis =
         ns_and_uns_by_clock = M.toList (partitionByClock errh regns_and_reguns)
 
         -- translate the partitioned RegN/RegUNs into always blocks
-        ns_and_uns_items = map (vInlineN errh vco) ns_and_uns_by_clock
+        ns_and_uns_items = map (vInlineN dest errh vco) ns_and_uns_by_clock
 
         -- make a map from clock and reset to the RegAs for that pair
         as_by_clock_and_reset = M.toList (partitionByClockAndReset errh regas)
 
         -- translate the partitioned RegAs into always blocks
-        as_items = map (vInlineA vco) as_by_clock_and_reset
+        as_items = map (vInlineA dest vco) as_by_clock_and_reset
 
         -- All the registers should all be set in an initial block --
         -- there is no guarantee that they will be reset properly
-        initial = mkInitialAssignments flags avis
+        initial = mkInitialAssignments dest flags avis
 
         -- the list of items to return
         items =  ns_and_uns_items ++ as_items ++ initial
 
         -- the register I/O info for AVerilog grouping
-        reg_infos = map (mkRegInstInfo errh flags) avis
+        reg_infos = map (mkRegInstInfo dest errh flags) avis
     in
         (items, reg_infos)
 
@@ -71,10 +76,10 @@ type RegInstInfo = (VId, String, [VExpr], [(VId, Maybe VRange)], (VId, Maybe VRa
 -- XXX the instantiation group for the inlined register (declare the
 -- XXX IO signals and the reg), or we can just do it ourselves here.
 -- XXX We do the former:
-mkRegInstInfo :: ErrorHandle -> Flags -> AVInst -> RegInstInfo
-mkRegInstInfo errh flags avi =
+mkRegInstInfo :: RegOutput -> ErrorHandle -> Flags -> AVInst -> RegInstInfo
+mkRegInstInfo dest errh flags avi =
     let vco = flagsToVco flags
-        reg_id = vId (mkQOUT avi)
+        reg_id = vId (dest avi)
         din_id = vId (mkDIN avi)
         en_id = vId (mkEN avi)
         reg_size = case (getRegWidth avi) of
@@ -99,8 +104,8 @@ mkRegInstInfo errh flags avi =
 -- ==============================
 
 -- Generate an always block for RegN and RegUN on the same clock
-vInlineN :: ErrorHandle -> VConvtOpts -> (AExpr, [AVInst]) -> VMItem
-vInlineN errh vco (clk, avis) =
+vInlineN :: RegOutput -> ErrorHandle -> VConvtOpts -> (AExpr, [AVInst]) -> VMItem
+vInlineN dest errh vco (clk, avis) =
     let
         -- partition the avis into those with resets and those without
         (regns, reguns) = partition isRegN avis
@@ -111,9 +116,9 @@ vInlineN errh vco (clk, avis) =
         -- translate into statements inside the always block
         body_items =
             -- put a comment here "initialized registers"
-            map (translateRegN vco) (M.toList regns_by_reset) ++
+            map (translateRegN dest vco) (M.toList regns_by_reset) ++
             -- put a comment here "uninitialized registers"
-            map (translateRegUN vco) reguns
+            map (mkENAssignment dest) reguns
 
         -- event for the surrounding always block
         ev = VEEposedge (vExpr vco clk)
@@ -126,12 +131,12 @@ vInlineN errh vco (clk, avis) =
 
 
 -- generate an always block for all RegA on the same clock and reset
-vInlineA :: VConvtOpts -> ((AExpr, AExpr), [AVInst]) -> VMItem
-vInlineA vco ((clk, rstn), avis) =
+vInlineA :: RegOutput -> VConvtOpts -> ((AExpr, AExpr), [AVInst]) -> VMItem
+vInlineA dest vco ((clk, rstn), avis) =
     let
         -- create the conditional inside the always block
         -- (same body item as RegN!)
-        body_item = translateRegN vco (rstn, avis)
+        body_item = translateRegN dest vco (rstn, avis)
 
         -- event for the surrounding always block
         ev = let v_rstn = vExpr vco rstn
@@ -151,14 +156,14 @@ vInlineA vco ((clk, rstn), avis) =
 
 
 -- Assign an initial (debug) value to all RegUN
-mkInitialAssignments :: Flags -> [AVInst] -> [VMItem]
-mkInitialAssignments flags [] = []
-mkInitialAssignments flags avis =
+mkInitialAssignments :: RegOutput -> Flags -> [AVInst] -> [VMItem]
+mkInitialAssignments _ flags [] = []
+mkInitialAssignments dest flags avis =
     let
         -- make the assignment for one reg
         mkInit :: AVInst -> VStmt
         mkInit avi =
-            let id = (mkQOUT avi)
+            let id = dest avi
                 -- tag the VId with the instance that would have existed without inlining.
                 -- XXX we pass in an empty rewiring map because registers have no inouts
                 (_, vminst, _) = vState flags M.empty avi
@@ -180,30 +185,30 @@ mkInitialAssignments flags avis =
 
 
 -- make the conditional enable assignment to a register
-mkENAssignment :: AVInst -> VStmt
-mkENAssignment avi =
+mkENAssignment :: RegOutput -> AVInst -> VStmt
+mkENAssignment dest avi =
     let en = VEVar (vId (mkEN avi))
-        qout = VLId (vId (mkQOUT avi))
+        qout = VLId (vId (dest avi))
         din = VEVar (vId (mkDIN avi))
     in
         Vif en (VAssignA qout din)
 
 -- make the assignment on reset (to be put inside a conditional)
-mkRSTAssignment :: VConvtOpts -> AVInst -> VStmt
-mkRSTAssignment vco avi =
-    let qout = VLId (vId (mkQOUT avi))
+mkRSTAssignment :: RegOutput -> VConvtOpts -> AVInst -> VStmt
+mkRSTAssignment dest vco avi =
+    let qout = VLId (vId (dest avi))
         init_val = vExpr vco (getRegInit avi)
     in
         VAssignA qout init_val
 
-translateRegN :: VConvtOpts -> (AExpr, [AVInst]) -> VStmt
-translateRegN vco (rstn, avis) =
+translateRegN :: RegOutput -> VConvtOpts -> (AExpr, [AVInst]) -> VStmt
+translateRegN dest vco (rstn, avis) =
     let
         -- the assignments on reset
-        rstn_items = map (mkRSTAssignment vco) avis
+        rstn_items = map (mkRSTAssignment dest vco) avis
 
         -- the assignments on enable
-        en_items = map mkENAssignment avis
+        en_items = map (mkENAssignment dest) avis
 
         -- RST == `BSV_RESET_VALUE
         v_rstn = vExpr vco rstn
@@ -216,9 +221,6 @@ translateRegN vco (rstn, avis) =
                 else internalError
                          "translateRegN: unexpected constant rstn value"
             _ -> Vifelse v_rst (vSeq rstn_items) (vSeq en_items)
-
-translateRegUN :: VConvtOpts -> AVInst -> VStmt
-translateRegUN vco avi = mkENAssignment avi
 
 
 -- ==============================

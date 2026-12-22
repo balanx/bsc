@@ -1,0 +1,64 @@
+# Module parameters and instantiation (syntax.md 4.2, 6.1)
+#
+# Baseline: behaviour of the current BSC that the new syntax relies on.
+# Tests of the new syntax are added here.
+
+# Chained application f(a)(b) is legal BSV, so type and value arguments
+# cannot be split as "m(types)(values)"
+compile_verilog_pass E23a.bsv
+
+# "name#(...)" is a syntax error in expressions today, so it is free
+# for type arguments: "module#(types)(values)"
+compile_verilog_fail_error E23b.bsv P0005
+
+# Type actuals lower to one proxy of the generated interface type
+# (hand-written equivalent): a numeric typedef alias gives a 16-bit register,
+# the type parameter used only in the body gives the reset value 4 + 5, and the
+# instantiation can be passed to replicateM
+compile_verilog_pass E23c.bsv
+if { $vtest == 1 } {
+    find_regexp mkIfcProxy.v {reg \[15 : 0\] u_r;}
+    find_regexp mkIfcProxy.v {u_r <= `BSV_ASSIGNMENT_DELAY 16'd9;}
+    find_regexp mkIfcProxy.v {reg \[3 : 0\] vs_1_r;}
+}
+
+# The provisos of a native module include those its body needs, e.g. of a
+# generic child (syntax.md 4.2). They are checked where the types are known.
+compile_verilog_pass_no_warning ParamsInfer.bsv mkInferTop
+if { $vtest == 1 } {
+    find_regexp [spec_name {ParamsInfer::mkPass|u=Prelude::Bool}].v {^// key: ParamsInfer::mkPass\|u=Prelude::Bool$}
+    find_regexp [spec_name {ParamsInfer::mkTwoLevels|k=3}].v {^// key: ParamsInfer::mkTwoLevels\|k=3$}
+    find_regexp [spec_name {ParamsInfer::mkCarry|t=Vector::Vector#(3,Prelude::Bool)}].v {^// key: ParamsInfer::mkCarry\|t=Vector::Vector#\(3,Prelude::Bool\)$}
+}
+erase ParamsInfer.bo
+compile_verilog_fail_error ParamsInfer.bsv T0031 1 mkBadTop {-D BAD_INSTANCE}
+if { $vtest == 1 } {
+    find_regexp ParamsInfer.bsv.bsc-vcomp-out {line 33, column}
+    find_regexp ParamsInfer.bsv.bsc-vcomp-out {Bits#\(Integer, a__\)}
+}
+erase ParamsInfer.bo
+compile_fail_error ParamsInfer.bsv T0030 1 {-D LEGACY_PARENT}
+
+# Type arguments inferred from the types of the value arguments (syntax.md 6.1).
+compile_verilog_pass_no_warning ParamsValues.bsv mkValuesTop
+if {$vtest} {
+    find_regexp [spec_name {ParamsValues::mkFilter|n=3|coeffs=[2,2,2]}].v {^// key: ParamsValues::mkFilter\|n=3\|coeffs=\[2,2,2\]$}
+    find_regexp [spec_name {ParamsValues::mkFilter|n=2|coeffs=[1,2]}].v {^// key: ParamsValues::mkFilter\|n=2\|coeffs=\[1,2\]$}
+    find_regexp [spec_name {ParamsValues::mkInit|w=4|init=5}].v {^// key: ParamsValues::mkInit\|w=4\|init=5$}
+}
+erase ParamsValues.bo
+compile_verilog_fail_error ParamsValues.bsv T0163 1 mkValuesTop {-D AMBIGUOUS}
+if {$vtest} {
+    find_regexp ParamsValues.bsv.bsc-vcomp-out {Cannot infer type parameter w of instance h}
+}
+erase ParamsValues.bo
+compile_verilog_fail_error ParamsValues.bsv T0020 1 mkValuesTop {-D MISMATCH}
+
+# Provisos go up a chain of 12 generic modules in one pass (syntax.md 4.2).
+compile_verilog_pass_no_warning ParamsDeep.bsv mkDeepTop {-v}
+if {$vtest} {
+    find_n_regexp ParamsDeep.bsv.bsc-vcomp-out {^native module provisos} 1
+    find_regexp [spec_name {ParamsDeep::mkCarry|t=Prelude::Bool}].v {^// key: ParamsDeep::mkCarry\|t=Prelude::Bool$}
+}
+erase ParamsDeep.bo
+compile_verilog_fail_error ParamsDeep.bsv T0031 1 mkDeepTop {-D BROKEN -continue-after-errors}

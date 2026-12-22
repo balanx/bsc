@@ -501,6 +501,11 @@ These functions replace all parameters with their passed-in values.
 >    ids' <- mapIdOrTupleM (flip (replaceParamId pos) p) ids
 >    e' <- replaceParamExpr pos exp p
 >    return (ISEqual po ids' e')
+> replaceParamAsgn pos (ISAssign po e1 e2) p =
+>  do
+>    e1' <- replaceParamExpr pos e1 p
+>    e2' <- replaceParamExpr pos e2 p
+>    return (ISAssign po e1' e2')
 > replaceParamAsgn pos (ISUpdate po e1 e2) p =
 >  do
 >    e1' <- replaceParamExpr pos e1 p
@@ -1129,7 +1134,7 @@ This is the "backend" which causes assertions to be passed through to the genera
 >     [(ISDecl pos (Right bName) (Just (TAp (TCon (TyCon idReg (Just KStar) TIabstract))
 >                                (TCon (TyCon idBool (Just KStar) TIabstract))))) [],
 >      (ISBind pos [] (Right bName) (CVar (idMkRegU pos))),
->      (ISRule pos rName []
+>      (ISRule pos rName [] Nothing
 >       (CRule [] (Just (stringLiteralAt pos (getIdBaseString rName)))
 >              [CQFilter (CCon idTrue [])]
 >              (Caction pos [CSExpr Nothing theTask,
@@ -1312,7 +1317,7 @@ call the advance method on every clock cycle.
 >    let ruleNm = mkIdPost nm fs__fire
 >    let ruleNmExp = stringLiteralAt noPosition ((getIdString nm) ++ s__fire)
 >    let rule = CRule [RPfireWhenEnabled, RPnoImplicitConditions] (Just ruleNmExp) tr body
->    let imp = (ISRule noPosition ruleNm [] rule)
+>    let imp = (ISRule noPosition ruleNm [] Nothing rule)
 >    return imp
 
 > newAssertName :: Position -> ISConvMonad String

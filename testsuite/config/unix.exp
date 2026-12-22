@@ -596,6 +596,23 @@ proc erase_many { pattern } {
     cd $here
 }
 
+# The default name of a native specialization (syntax.md 8.3): the
+# module name and 16 hex digits of FNV-1a over the UTF-8 bytes of the full
+# key, followed by the fmix64 finalizer of MurmurHash3.
+proc spec_name { key } {
+    set mask 0xffffffffffffffff
+    set h 0xcbf29ce484222325
+    binary scan [encoding convertto utf-8 $key] cu* bytes
+    foreach b $bytes {
+        set h [expr {(($h ^ $b) * 0x100000001b3) & $mask}]
+    }
+    foreach m {0xff51afd7ed558ccd 0xc4ceb9fe1a85ec53} {
+        set h [expr {(($h ^ ($h >> 33)) * $m) & $mask}]
+    }
+    set base [lindex [split [lindex [split $key |] 0] :] end]
+    return [format "%s_%016llx" $base [expr {$h ^ ($h >> 33)}]]
+}
+
 # copies a file
 proc copy { file1 file2 } {
     global srcdir

@@ -16,6 +16,8 @@ Flags:
     -show-compiles
     -show-timestamps
     -show-version
+    -specialization-max-depth 64
+    -specialization-warn-limit 64
     -steps 12345678
     -steps-max-intervals 1
     -steps-warn-interval 12345678

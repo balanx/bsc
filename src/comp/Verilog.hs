@@ -247,6 +247,7 @@ data VArg
         -- If the type is Nothing, then do not print a declaration
         | VAInout VId (Maybe VId) (Maybe (Maybe VRange))
         | VAOutput VId (Maybe VRange)
+        | VAOutputReg VId (Maybe VRange)
         | VAParameter VId (Maybe VRange) VExpr
         deriving (Eq, Show, Generic.Data, Generic.Typeable)
 
@@ -263,6 +264,8 @@ instance PPrint VArg where
         (case mmr of { Just mr -> ppMRange d mr; Nothing -> empty })
     pPrint d p (VAOutput i mr) =
         text "VAOutput" <+> pPrint d 0 i <+> ppMRange d mr
+    pPrint d p (VAOutputReg i mr) =
+        text "VAOutputReg" <+> pPrint d 0 i <+> ppMRange d mr
     pPrint d p (VAParameter i mr e) =
         text "VAParameter" <+> pPrint d 0 i <+> ppMRange d mr <+> pPrint d 0 e
 
@@ -270,6 +273,7 @@ instance NFData VArg where
     rnf (VAInput vid mr) = rnf2 vid mr
     rnf (VAInout vid mvid mmr) = rnf3 vid mvid mmr
     rnf (VAOutput vid mr) = rnf2 vid mr
+    rnf (VAOutputReg vid mr) = rnf2 vid mr
     rnf (VAParameter vid mr expr) = rnf3 vid mr expr
 
 ppVArgPort :: PDetail -> VArg -> Doc
@@ -278,6 +282,7 @@ ppVArgPort d (VAInout i Nothing _) = pPrint d 0 i
 ppVArgPort d (VAInout i (Just i') _) =
     text "." <> pPrint d 0 i <> text "(" <> pPrint d 0 i' <> text ")"
 ppVArgPort d (VAOutput i _) = pPrint d 0 i
+ppVArgPort d (VAOutputReg i _) = pPrint d 0 i
 ppVArgPort d (VAParameter {}) = empty
 
 ppVArgDecl :: PDetail -> VArg -> Doc
@@ -287,6 +292,7 @@ ppVArgDecl d (VAInout vi mvi' (Just mr)) =
     in  pPrint d 0 (VVDecl VDInout mr [VVar i])
 ppVArgDecl d (VAInout vi mvi' Nothing) = empty
 ppVArgDecl d (VAOutput vi mr) = pPrint d 0 (VVDecl VDOutput mr [VVar vi])
+ppVArgDecl d (VAOutputReg vi mr) = text "output" <+> pPrint d 0 (VVDecl VDReg mr [VVar vi])
 ppVArgDecl d (VAParameter i mr e) =
     text "parameter" <+> ppMRange d mr <+> pPrint d 0 i <+>
     text "=" <+> pPrint d 0 e <> text ";"
@@ -295,6 +301,7 @@ vargName :: VArg -> VId
 vargName (VAInput i _) = i
 vargName (VAInout i _ _) = i
 vargName (VAOutput i _) = i
+vargName (VAOutputReg i _) = i
 vargName (VAParameter i _ _) = i
 
 data VMItem

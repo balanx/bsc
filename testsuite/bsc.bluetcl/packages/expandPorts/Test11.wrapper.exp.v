@@ -10,8 +10,11 @@ module mkTest11_expanded (
     sum_sum,
     sum_cry,
     RDY_tst,
-    tst,
-    tst_z );
+    tst_tpl_1,
+    tst_tpl_2,
+    tst_z_tpl_1,
+    tst_z_tpl_2,
+    tst_z_tpl_3 );
 
   input CLK;
   input RST_N;
@@ -40,8 +43,11 @@ module mkTest11_expanded (
   //   result => tst                    2   {Tuple2#(Bit#(1), Bit#(1))}
   //   input  => tst_z                  3   {Tuple3#(Bit#(1), Bit#(1), Bit#(1))}
   output  RDY_tst;
-  output  [ 1 : 0 ] tst;
-  input  [ 2 : 0 ] tst_z;
+  output  tst_tpl_1;  // tst[1:1]
+  output  tst_tpl_2;  // tst[0:0]
+  input  tst_z_tpl_1;
+  input  tst_z_tpl_2;
+  input  tst_z_tpl_3;
 
 
   wire   RDY_add;
@@ -49,7 +55,8 @@ module mkTest11_expanded (
   wire   [ 31 : 0 ] sum_sum;  // sum[32:1]
   wire   sum_cry;  // sum[0:0]
   wire   RDY_tst;
-  wire   [ 1 : 0 ] tst;
+  wire   tst_tpl_1;  // tst[1:1]
+  wire   tst_tpl_2;  // tst[0:0]
 
   mkTest11 _mkTest11 ( 
    .CLK( CLK ),
@@ -60,8 +67,8 @@ module mkTest11_expanded (
    .RDY_sum( RDY_sum ),
    .sum( { sum_sum,sum_cry } ),
    .RDY_tst( RDY_tst ),
-   .tst( tst ),
-   .tst_z( tst_z )
+   .tst( { tst_tpl_1,tst_tpl_2 } ),
+   .tst_z( { tst_z_tpl_1,tst_z_tpl_2,tst_z_tpl_3 } )
   );
 
 endmodule

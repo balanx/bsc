@@ -1,4 +1,4 @@
-module ParseOp(parseOps,parseOp) where
+module ParseOp(parseOps,parseOp,parsePackageExpr) where
 import Util(mapSndM, findSame)
 import PFPrint
 import Id
@@ -7,6 +7,9 @@ import Fixity
 import Error(internalError, ErrMsg(..), ErrorHandle)
 import ErrorMonad(ErrorMonad(..), convErrorMonadToIO)
 import PreIds(idAssign)
+import Pragma (IfcPragma(..))
+import NativePorts (portId)
+import Position (noPosition)
 
 -- import Debug.Trace
 
@@ -14,9 +17,23 @@ import PreIds(idAssign)
 
 type FixTable = [(Id, Fixity)]
 
+-- Expressions are revisited once imported declarations are available.
+-- This is also the first time an explicit type argument can be checked
+-- against the callee, before resolving names in the generated proxy.
+data ParseEnv = ParseEnv { fixities :: FixTable, nativeIfcs :: [Id] }
+
+parseEnv :: CPackage -> ParseEnv
+parseEnv (CPackage _ _ _ sigs fixs defs _) =
+    let decls = defs ++ concat [ds | CImpSign _ _ (CSignature _ _ _ ds) <- sigs]
+        names = [iKName i | Cstruct _ (SInterface ps) i _ _ _ <- decls, PINativeIfc _ <- ps]
+    in ParseEnv (map getFixes fixs ++ concatMap getImpFixes sigs) names
+
+parsePackageExpr :: CPackage -> CExpr -> ErrorMonad CExpr
+parsePackageExpr = pExpr . parseEnv
+
 parseOps :: ErrorHandle -> CPackage -> IO CPackage
-parseOps errh (CPackage i exps imps impsigs fixs defs includes) =
-    let ft = map getFixes fixs ++ concatMap getImpFixes impsigs in
+parseOps errh pkg@(CPackage i exps imps impsigs fixs defs includes) =
+    let ft = parseEnv pkg in
     --trace (show ft) $
     do
        defs' <- convErrorMonadToIO errh (mapM (pDefn ft) defs)
@@ -30,7 +47,7 @@ getFixes (CInfixr p i) = (i, FInfixr (fromInteger p))
 getImpFixes :: CImportedSignature -> FixTable
 getImpFixes (CImpSign _ _ (CSignature _ _ fixs _)) = map getFixes fixs
 
-pDefn :: FixTable -> CDefn -> ErrorMonad CDefn
+pDefn :: ParseEnv -> CDefn -> ErrorMonad CDefn
 pDefn ft (Cinstance t ds) = do
     ds' <- mapM (pDefl ft) ds
     return (Cinstance t ds')
@@ -74,7 +91,7 @@ checkDupls def element container_type container_name ids =
                                  container_type (pfpString container_name))]
            _ -> internalError "ParseOp.checkDupls"
 
-pDefl :: FixTable -> CDefl -> ErrorMonad CDefl
+pDefl :: ParseEnv -> CDefl -> ErrorMonad CDefl
 pDefl ft (CLValueSign d qs) = do
     d' <- pDef ft d
     qs' <- mapM (pQual ft) qs
@@ -88,24 +105,24 @@ pDefl ft (CLMatch p e) = do
     e' <- pExpr ft e
     return (CLMatch p' e')
 
-pGuard :: FixTable -> Maybe CExpr -> ErrorMonad (Maybe CExpr)
+pGuard :: ParseEnv -> Maybe CExpr -> ErrorMonad (Maybe CExpr)
 pGuard ft Nothing = return Nothing
 pGuard ft (Just e) = pExpr ft e >>= return . Just
 
-pDef :: FixTable -> CDef -> ErrorMonad CDef
+pDef :: ParseEnv -> CDef -> ErrorMonad CDef
 pDef ft (CDef i t cs) = do
     cs' <- mapM (pCClause ft) cs
     return (CDef i t cs')
 pDef ft deft@(CDefT _ _ _ _) = internalError("ParseOp.pdef: typed definition: " ++ (ppReadable deft))
 
-pCClause :: FixTable -> CClause -> ErrorMonad CClause
+pCClause :: ParseEnv -> CClause -> ErrorMonad CClause
 pCClause ft (CClause ps qs e) = do
     ps' <- mapM (pPat ft) ps
     qs' <- mapM (pQual ft) qs
     e' <- pExpr ft e
     return (CClause ps' qs' e')
 
-pQual :: FixTable -> CQual -> ErrorMonad CQual
+pQual :: ParseEnv -> CQual -> ErrorMonad CQual
 pQual ft (CQGen t p e) = do
     p' <- pPat ft p
     e' <- pExpr ft e
@@ -114,7 +131,7 @@ pQual ft (CQFilter e) = do
     e' <- pExpr ft e
     return (CQFilter e')
 
-pPat :: FixTable -> CPat -> ErrorMonad CPat
+pPat :: ParseEnv -> CPat -> ErrorMonad CPat
 pPat ft (CPCon i ps) = do
     ps' <- mapM (pPat ft) ps
     return (CPCon i ps')
@@ -132,7 +149,7 @@ pPat ft p@(CPMixedLit {}) = return p
 -- typed patterns should not appear
 pPat ft p = internalError("ParseOp.pPat: typed pattern: " ++ ppReadable p)
 
-pExpr :: FixTable -> CExpr -> ErrorMonad CExpr
+pExpr :: ParseEnv -> CExpr -> ErrorMonad CExpr
 pExpr ft (CLam i e) = do
     e' <- pExpr ft e
     return (CLam i e')
@@ -174,6 +191,11 @@ pExpr ft (Cwrite pos e v) = do
     return (Cwrite pos e' v')
 pExpr ft e@(CAny {}) = return e
 pExpr ft e@(CVar _) = return e
+pExpr ft (CApply (CVar f) [CHasType _ (CQType _ (TAp _ ifct)),_])
+    | f == portId noPosition "withIfcType"
+    , Just name <- leftCon ifct
+    , not (any (qualEq name) (nativeIfcs ft)) =
+        EMError [(getPosition f, ESyntax "'#' after this name" ["a native module name before type arguments"])]
 pExpr ft (CApply e es) = do
     e' <- pExpr ft e
     es' <- mapM (pExpr ft) es
@@ -237,11 +259,11 @@ pExpr ft (Crules ps rs) = do
     return (Crules ps rs')
 pExpr ft (COper os) = do
     os' <- mapM (pOp ft) os
-    parseOp ft os'
+    parseOp (fixities ft) os'
 pExpr ft e@(Cattributes _) = return e  -- XXX is this expected?
 pExpr ft e = internalError ("ParseOp.pExpr: unexpected expression: " ++ ppReadable e)
 
-pStmt :: FixTable -> CStmt -> ErrorMonad CStmt
+pStmt :: ParseEnv -> CStmt -> ErrorMonad CStmt
 pStmt ft (CSBindT p name pprops t e) = do
     p' <- pPat ft p
     e' <- pExpr ft e
@@ -260,7 +282,7 @@ pStmt ft (CSExpr name e) = do
     e' <- pExpr ft e
     return (CSExpr name e')
 
-pMStmt :: FixTable -> CMStmt -> ErrorMonad CMStmt
+pMStmt :: ParseEnv -> CMStmt -> ErrorMonad CMStmt
 pMStmt ft (CMStmt s) = do
     s' <- pStmt ft s
     return (CMStmt s')
@@ -274,7 +296,7 @@ pMStmt ft (CMTupleInterface pos es) = do
     es' <- mapM (pExpr ft) es
     return (CMTupleInterface pos es')
 
-pRule :: FixTable -> CRule -> ErrorMonad CRule
+pRule :: ParseEnv -> CRule -> ErrorMonad CRule
 pRule ft (CRule ps g qs e) = do
     g' <- pGuard ft g
     qs' <- mapM (pQual ft) qs
@@ -286,7 +308,7 @@ pRule ft (CRuleNest ps g qs rs) = do
     rs' <- mapM (pRule ft) rs
     return (CRuleNest ps g' qs' rs')
 
-pOp :: FixTable -> COp -> ErrorMonad COp
+pOp :: ParseEnv -> COp -> ErrorMonad COp
 pOp ft (CRand e) = pExpr ft e >>= return . CRand
 pOp ft e = return e
 

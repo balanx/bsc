@@ -1,7 +1,7 @@
 {-# LANGUAGE CPP #-}
 {-# OPTIONS_GHC -fwarn-name-shadowing #-}
 module GenWrap(
-               genWrap,
+               genWrap, wrappedFields, DefFun,
                WrapInfo(..)
               ) where
 
@@ -11,7 +11,7 @@ import Prelude hiding ((<>))
 
 import Data.Char(isDigit)
 import Data.List(nub, (\\), find)
-import Control.Monad(when, foldM, filterM, zipWithM)
+import Control.Monad(foldM, filterM, zipWithM)
 import Control.Monad.Except(ExceptT, runExceptT, throwError)
 import Control.Monad.State(StateT, runStateT, lift, gets, get, put)
 import PFPrint
@@ -26,6 +26,10 @@ import IdPrint
 import PreIds
 import CSyntax
 import CSyntaxUtil
+import PortLayout (checkPinNames)
+import NativePorts (PortKind(..), portCall, registerFields, isPortInterface)
+import PortTypes (nativeFieldKind, normalPortType)
+import TCMisc (expandSynN)
 import SymTab(SymTab, TypeInfo(..), FieldInfo(..), findType, addTypesUQ,
               findField, findFieldInfo, getMethodArgNames)
 import MakeSymTab(convCQType)
@@ -134,9 +138,9 @@ instance (HasPosition) FInf where
 
 -- ====================
 
-type DefFun = Bool -> VWireInfo -> VSchedInfo -> VPathInfo ->
+type DefFun a = Bool -> VWireInfo -> VSchedInfo -> VPathInfo ->
               [VPort] -> SymTab -> [VFieldInfo] -> [Id] ->
-              IO CDefn
+              IO a
 
 data WrapInfo = WrapInfo
  {
@@ -145,7 +149,7 @@ data WrapInfo = WrapInfo
    wrapper_ifc :: Id,           -- munged interface name
    wrapped_mod :: Id,           -- Id of wrapped module eg.  mkTest_
    wi_prags    :: [PProp],
-   deffun      :: DefFun
+   deffun      :: DefFun CDefn
  }
 
 instance PPrint WrapInfo where
@@ -249,7 +253,11 @@ genWrap errh flgs genNames generating cpack symt = do
  where
     origstate = GenState errh symt flgs
     pragmas = (extractPragmas cpack)
-    ppmap = makePPropMap genNames pragmas
+    -- Preserve native templates, including a parameterless module named
+    -- by -g. They are wrapped only after their concrete types are known.
+    ppmap = M.filter (not . any template) (makePPropMap genNames pragmas)
+    template (PPNativeModule {}) = True
+    template _ = False
     --
     extractPragmas :: CPackage -> [Pragma]
     extractPragmas (CPackage _ _ _ _ _ ds _) = [ p | CPragma p <- ds ]
@@ -847,15 +855,31 @@ genIfc trec args knd =
            si     = rec_id trec
        --traceM("genIfc: " ++ ppReadable trec ) ;
        -- lookup interface pragmas from symt and pass them in.
-       iprags <- getInterfacePrags rootId
+       allPrags <- getAllInterfacePrags rootId
+       let iprags = filter isUserIfcPragma allPrags
        let prefix = noPrefixes { ifcp_pragmas = iprags }
        fieldprops <- mapM (genIfcField' trec rootId prefix ) fts
        let (fields,ppropss) = unzip fieldprops
        let newprops = concat ppropss
+       -- Check before adding the flattened fields to the symbol table.
+       -- WrapField's first type parameter already holds the source path.
+       let paths = [(cf_name field, portPath (getIdBaseString (cf_name field)) (getFString path)) |
+                    field <- concat fields, CQType preds _ <- [cf_type field],
+                    CPred (CTypeclass cls) (TCon (TyStr path _):_) <- preds, cls == idWrapField]
+       case [m | PINativeIfc m <- allPrags] of
+         m:_ -> either bad return (checkPinNames (getIdPosition m) paths)
+         [] -> return ()
        --
        return ( (Cstruct True (SInterface iprags) (IdKind si knd) args ( (concat fields)) []),
                 newprops )
     where
+    -- WrapField deliberately shares a dictionary across indices. Recover
+    -- concrete indices from the flattened field only for diagnostics.
+    portPath ('_':n:cs) ('.':'[':'_':']':rest) | isDigit n =
+      let (ds,xs) = span isDigit (n:cs)
+      in "[" ++ ds ++ "]" ++ portPath xs rest
+    portPath (_:cs) (p:ps) = p : portPath cs ps
+    portPath _ ps = ps
     genIfcField' = if rec_isforeign trec
                     then genIfcFieldFN -- foreign module case
                     else genIfcField
@@ -1357,12 +1381,25 @@ mkNewModDef genIfcMap (def@(CDef i (CQType _ t) dcls), cqt, vtis, vps) =
    -- interface save-port-type statements
    ifc_sptStmts <- mkFieldSavePortTypeStmts Nothing ifcId fts
 
+   sym <- getSymTab
    let sptStmts = arg_sptStmts ++ ifc_sptStmts
        -- a do-block around the module body, so that we can include the
        -- save-port-type statements
-       lexp = if not (null sptStmts)
-              then Cdo False (sptStmts ++ [CSExpr Nothing mexp])
-              else mexp
+       top = setInternal (mk_dangling_id "__$native_top" (getPosition i))
+       expose f k = let p = getPosition f
+                        raw = cVApply idAsIfc [CSelect (CVar top) f]
+                        exposeField = case k of
+                          PortIn -> portCall p "exposeInput" [raw]
+                          PortGroup -> portCall p "exposeGroup"
+                                         [posLiteral p,stringLiteralAt p (getIdBaseString f),raw]
+                          _ -> portCall p "exposeOutput" [raw]
+                    in CSExpr Nothing exposeField
+       exposed = [expose f k | FInf f [] r _ <- fts, Just k <- [nativeFieldKind sym r]]
+       lexp | not (null exposed) =
+                 Cdo False (sptStmts ++ [CSBind (CPVar top) Nothing [] mexp] ++
+                            exposed ++ [CSExpr Nothing (cVApply (idReturn (getPosition i)) [CVar top])])
+            | not (null sptStmts) = Cdo False (sptStmts ++ [CSExpr Nothing mexp])
+            | otherwise = mexp
        -- liftM of the do-block
        to  = cVApply idLiftM [CVar (to_Id tyId), lexp]
        -- let-define the user's module around the expr we just created
@@ -1456,7 +1493,7 @@ mkNewModDef _ (def,_,_,_) =
 
 -- type DefFun = Bool -> VWireInfo -> VSchedInfo -> VPathInfo -> [VPort] -> SymTab -> [VFieldInfo] -> [Id] -> IO CDefn
 -- XXX: alwaysEnabled is dropped and broken (not propagated to {inhigh})
-mkDef :: [PProp] -> [PProp] -> CDef -> CQType -> GWMonad DefFun
+mkDef :: [PProp] -> [PProp] -> CDef -> CQType -> GWMonad (DefFun CDefn)
 mkDef iprags pps (CDef i (CQType _ qt) _) cqt = do
  st0 <- get
  return (\fmod wire_info sch pathinfo ips symt fields true_ifc_ids -> do
@@ -1513,8 +1550,7 @@ mkDef iprags pps (CDef i (CQType _ qt) _) cqt = do
       -- make the arg port-types, for saving in the module
       arg_pts = mkArgPortTypes wire_info arg_ts
   let
-      fields' = filter (not . (isRdyToRemoveField (iprags ++ pps))) fields
-      veriFields = (map (fixupVeriField (iprags ++ pps) ips) fields')
+      veriFields = wrappedFields (iprags ++ pps) ips fields
       vexp = xWrapperModuleVerilog
              fmod
              pps
@@ -1566,10 +1602,13 @@ genFromBody arg_pts mk true_ifc_ids si ifcId fts =
    let arg_sptStmts =
            map (uncurry (savePortTypeStmt (CVar id_x))) arg_pts
        sptStmts = arg_sptStmts ++ map CMStmt ifc_sptStmts
-   let tmpl = Cmodule pos $
+   sym <- getSymTab
+   let kinds = [(unQualId f,k) | FInf f [] r _ <- fts, Just k <- [nativeFieldKind sym r]]
+       (bound,defs) = registerFields kinds meths
+       tmpl = Cmodule pos $
                  [CMStmt $ CSBindT (CPVar (id_t pos)) Nothing [] (CQType [] sty) mk] ++
                  ((saveNameStmt (id_t pos) id_x):sptStmts) ++
-                 [CMinterface (Cinterface pos Nothing meths)]
+                 map CMStmt bound ++ [CMinterface (Cinterface pos Nothing defs)]
    -- traceM( "genFromBody return: " ++ (show mk))
    return tmpl
 
@@ -1634,6 +1673,9 @@ mkFromBind true_ifc_ids var ft =
 
 
 -- add port properties to method ports in VModInfo
+wrappedFields :: [PProp] -> [VPort] -> [VFieldInfo] -> [VFieldInfo]
+wrappedFields pps ips = map (fixupVeriField pps ips) . filter (not . isRdyToRemoveField pps)
+
 fixupVeriField :: [PProp] -> [(VName, [VeriPortProp])] -> VFieldInfo -> VFieldInfo
 fixupVeriField _ _ f@(Clock { }) = f
 fixupVeriField _ _ f@(Reset { }) = f
@@ -1708,8 +1750,13 @@ chkInterface t = do
                       _ -> internalError "GenWrap.chkInterface: as, r"
       -- get any user-declared names for the arguments
       symt <- getSymTab
+      flgs <- getFlags
       let aIds = getMethodArgNames symt ti f
-      return (FInf f as r aIds)
+          rt = case findType symt ti of
+                 Just (TypeInfo _ _ _ (TIstruct (SInterface ps) _) _) | isPortInterface ps ->
+                   expandSynN flgs symt r
+                 _ -> r
+      return (FInf f as rt aIds)
 
 getFieldType :: Id -> [Type] -> Id -> GWMonad CType
 getFieldType ifcType ts fieldId =
@@ -1855,7 +1902,8 @@ expandSynSym :: Type -> GWMonad Type
 expandSynSym xt =
  do
    symt <- getSymTab
-   return (expandSyn (updTypes symt xt))
+   flgs <- getFlags
+   return (normalPortType flgs symt (updTypes symt xt))
  where
    updTypes r o@(TCon (TyCon i _ TIabstract)) =
      case findType r i of
@@ -1888,6 +1936,8 @@ flatTypeIdQual pps sty =
    flattenType (TVar (TyVar i _ _)) = [i] -- xxx aren't any at top level
    flattenType (TCon (TyCon i _ _)) = [i]
    flattenType (TCon (TyNum i _)) = [mkNumId i]
+   flattenType (TCon (TyStr s p)) =
+       [mkId p (mkFString ("S" ++ concatMap (('_':) . show . fromEnum) (getFString s)))]
    flattenType (TAp t1 t2) = flattenType t1 ++ flattenType t2
    flattenType t = internalError ("GenWrap::flattenType: " ++ pfpReadable t)
 
@@ -2017,7 +2067,15 @@ getInterfaceFieldPrags  ifcId fieldId  =
        return fprags
 
 getInterfacePrags :: Id -> GWMonad [IfcPragma]
-getInterfacePrags ifcId =
+getInterfacePrags ifcId = filter isUserIfcPragma <$> getAllInterfacePrags ifcId
+
+isUserIfcPragma :: IfcPragma -> Bool
+isUserIfcPragma (PINativeIfc _) = False
+isUserIfcPragma (PIComposite _) = False
+isUserIfcPragma _ = True
+
+getAllInterfacePrags :: Id -> GWMonad [IfcPragma]
+getAllInterfacePrags ifcId =
     do symt <- getSymTab
        let r = case (findType symt ifcId) of
                    Nothing -> []
@@ -2120,15 +2178,6 @@ joinStrings_  s1 s2 = s1 ++ "_" ++ s2
 -- XXX also check that always_enabled isn't applied to a value method?
 chkUserPragmas :: [PProp] -> GeneratedIfc -> GWMonad ()
 chkUserPragmas pps ifc = do
-    -- find any names mentioned by the user
-    let getMethIds (PPalwaysReady is) = is
-        getMethIds (PPalwaysEnabled is) = is
-        getMethIds (PPenabledWhenReady is) = is
-        getMethIds _ = []
-    let pp_ids = map flattenUSId $ -- turn Longname into Id
-                 concatMap getMethIds pps
-    when (null pp_ids) $ return ()
-
     -- find the fields of the flattened ifc
     let fields = case genifc_cdefn ifc of
                    (Cstruct _ _ _ _ cs _) -> cs
@@ -2143,14 +2192,7 @@ chkUserPragmas pps ifc = do
           isInout <- isInoutType tt
           return (not isClock && not isReset && isInout==Nothing)
     meth_fields <- filterM (isMethType . cf_type) fields
-    -- and get their flattened ids
-    let meth_ids = map cf_name meth_fields
-
-    let bad_pp_ids = filter (\i -> not (elem i meth_ids)) pp_ids
-        mkErr i = (getPosition i, EAttributeIdNotAMethod (getIdString i))
-    if (null bad_pp_ids)
-        then return ()
-        else bads $ map mkErr bad_pp_ids
+    convEM $ checkMethodPragmas pps (map cf_name meth_fields)
 
 
 -- ====================
@@ -2240,12 +2282,6 @@ unLams :: CExpr -> ([CPat], CExpr)
 unLams (CLam (Right i) e) = ((CPVar i):is, e') where (is, e') = unLams e
 unLams (CLam (Left p) e) = ((CPAny p):is, e') where (is, e') = unLams e
 unLams e = ([], e)
-
-cToVector :: Bool -> [CExpr] -> CExpr
-cToVector isListN es = cVApply f [vcons es]
-  where vcons [] = CCon (idNil noPosition) []
-        vcons (x:xs) = CCon (idCons noPosition) [x, vcons xs]
-        f = if isListN then idToListN else idToVector
 
 eUnpack :: CExpr
 eUnpack = CVar idUnpack

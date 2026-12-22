@@ -3,7 +3,7 @@ module TypeAnalysis (
                      analyzeType,
                      analyzeType',
                      showType,
-                     getWidth,
+                     getWidth, getBitWidth, isTupleType,
 
                      -- to be used with showType
                      kVector, vsVector, kList, vsList
@@ -35,6 +35,9 @@ import Subst
 
 
 -- ---------------
+
+isTupleType :: Id -> Bool
+isTupleType i = i `elem` [idTuple2, idTuple3, idTuple4, idTuple5, idTuple6, idTuple7, idTuple8]
 
 data TypeAnalysis =
       Unknown
@@ -206,10 +209,7 @@ analyzeType' flags symtab unqual_ty primpair_is_interface = doRight analyze (kin
     analyzeNonNumTCon t qi k vs as isC (TItype n t') =
         if (qi == idAction)
         then Right $ Primary qi k vs isC Nothing
-        else if (qi == idTuple2) || (qi == idTuple3) ||
-                (qi == idTuple4) || (qi == idTuple5) ||
-                (qi == idTuple6) || (qi == idTuple7) ||
-                (qi == idTuple8)
+        else if isTupleType qi
         then --Right $ Primary qi k vs isC (w t)
              let -- XXX assume "as" is the same size as the tuple
                  sz = length as

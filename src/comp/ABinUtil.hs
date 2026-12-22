@@ -1,6 +1,6 @@
 module ABinUtil (
                  HierMap, InstModMap, ABinMap,
-                 getABIHierarchy, assertNoSchedErr,
+                 getABIHierarchy, assertNoSchedErr, moduleChildren,
                  readAndCheckABin,
                  readAndCheckABinPath,
                  readAndCheckABinPathCatch,
@@ -238,6 +238,15 @@ followABIHierarchy mparent curmod_name = do
     followABMIHierarchy apkg
     return $ apkg_name apkg
 
+-- Use the same backend instance lists for recording dependencies and
+-- walking the .ba hierarchy. Include modules introduced by aNoInline.
+moduleChildren :: APackage -> ([(String,String)],[(Id,String,String)])
+moduleChildren pkg =
+    ([(getIdString (avi_vname avi), getVNameString (vName (avi_vmi avi))) |
+      avi <- apkg_state_instances pkg, not (avi_user_import avi)],
+     [(i,inst,mod) | ADef _ _ (ANoInlineFunCall _ i (ANoInlineFun mod _ _ (Just inst)) _) _
+                    <- apkg_local_defs pkg])
+
 followABMIHierarchy :: APackage -> M ()
 followABMIHierarchy curpkg = do
 
@@ -252,15 +261,16 @@ followABMIHierarchy curpkg = do
         curmod_avinsts = apkg_state_instances curpkg
 
         -- identify the foreign imports
-        (foreign_avis, native_avis) =
-            partition avi_user_import curmod_avinsts
+        foreign_avis = filter avi_user_import curmod_avinsts
+        (native_pairs,functions) = moduleChildren curpkg
+        func_pairs = [(inst,mod) | (_,inst,mod) <- functions]
 
         -- info for all submodules
         submod_pairs = map mkPair curmod_avinsts
 
         -- just the module names of submods
         -- (nub because could be instances of the same module)
-        native_submod_names = nub $ map getModuleName native_avis
+        native_submod_names = nub $ map snd native_pairs
 
     -- ----------
     -- add the foreign imports
@@ -292,15 +302,6 @@ followABMIHierarchy curpkg = do
     -- get the noinline functions (which are also modules)
 
     let
-        curmod_defs = apkg_local_defs curpkg
-
-        func_pairs =
-            [ (inst_name, mod_name)
-                | (ADef _ _
-                    (ANoInlineFunCall _ _
-                      (ANoInlineFun mod_name _ _ (Just inst_name))
-                      _) _) <- curmod_defs ]
-
         func_names = nub $ map snd func_pairs
 
     -- ----------

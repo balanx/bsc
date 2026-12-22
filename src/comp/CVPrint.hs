@@ -1066,6 +1066,7 @@ ppRP RPcanScheduleFirst               = t"can_schedule_first"
 ppRP RPclockCrossingRule              = t"clock_crossing_rule"
 ppRP (RPdoc comment)                  = t ("doc = " ++ quote comment)
 ppRP RPhide                           = t"hide"
+ppRP (RPNativeConnection name _)      = t ("port = " ++ quote name)
 
 --unmkTuple :: CExpr -> [CExpr]
 --unmkTuple (CBinOp e i es) | getIdBaseString i == "," =

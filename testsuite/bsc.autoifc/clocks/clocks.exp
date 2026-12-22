@@ -1,0 +1,61 @@
+# Clocks and resets (syntax.md 4.2, 6.1)
+#
+# Baseline: behaviour of the current BSC that the new syntax relies on.
+# Tests of the new syntax are added here.
+# E0Add.bsv is the sub-module imported by the E21 tests.
+
+compile_verilog_pass E0Add.bsv
+
+# Clock/Reset module arguments become clock/reset ports
+compile_verilog_pass E11ClkArg.bsv
+if { $vtest == 1 } {
+    find_regexp mkClkArg.v {input  CLK_c2;}
+    find_regexp mkClkArg.v {input  RST_N_r2;}
+}
+
+# no_default_reset fails while the internal wires use the default reset
+compile_verilog_fail_error E21a.bsv G0119 2
+
+# no_default_clock as well
+compile_verilog_fail_error E21b.bsv G0118 2
+if { $vtest == 1 } {
+    find_n_error E21b.bsv.bsc-vcomp-out G0119 2
+}
+
+# With "reset_by noReset" on the internal wires, RST_N goes away
+compile_verilog_pass E21c.bsv
+if { $vtest == 1 } {
+    find_regexp_fail mkAddNR2.v {input  RST_N;}
+}
+
+# CLK cannot go away: Action methods without a clock are never ready
+compile_verilog_fail_error E21d.bsv G0066 2
+
+# A drive of an instance input from another clock domain: one G0007 at the
+# drive, named by the port, without the internal connection rule.
+compile_verilog_fail_error ClockDrive.bsv G0007 1 mkClockDrive
+if { $vtest == 1 } {
+    find_regexp ClockDrive.bsv.bsc-vcomp-out {in port `u\.a'}
+    find_regexp_fail ClockDrive.bsv.bsc-vcomp-out {connect}
+}
+
+# output reg uses the default clock and reset of its module (syntax.md 5.1).
+compile_verilog_pass_no_warning ClockOutputReg.bsv mkCount {-g mkTwo -g mkParent -g mkNoReset -g mkAsync}
+if { $vtest == 1 } {
+    find_regexp mkCount.v {if \(RST_N == `BSV_RESET_VALUE\)}
+    find_regexp mkCount.v {cnt <= `BSV_ASSIGNMENT_DELAY 8'd0;}
+    find_regexp_fail mkCount.v {raw <= `BSV_ASSIGNMENT_DELAY 8'd}
+    find_regexp mkTwo.v {always@\(posedge CLK\)}
+    find_regexp mkTwo.v {RST_N_r2 +I +1 unused}
+    find_regexp mkParent.v {\.RST_N\(RST_N_r2\)}
+    find_regexp mkNoReset.v {\.RST_N\(!`BSV_RESET_VALUE\)}
+    find_regexp mkAsync.v {always@\(posedge CLK or `BSV_RESET_EDGE RST_N\)}
+    find_regexp mkAsync.v {assign y = r ;}
+}
+# -reset-prefix renames the reset port and the reset condition together.
+erase ClockOutputReg.bo
+compile_verilog_pass_no_warning ClockOutputReg.bsv mkCount {-reset-prefix RSTX -g mkParent}
+if { $vtest == 1 } {
+    find_regexp mkCount.v {if \(RSTX == `BSV_RESET_VALUE\)}
+    find_regexp mkParent.v {\.RSTX\(RSTX_r2\)}
+}

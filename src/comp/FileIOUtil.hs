@@ -10,6 +10,7 @@ module FileIOUtil
     ,readBinaryFileCatch
     ,writeFileCatch
     ,writeBinaryFileCatch
+    ,withTemporary
     ,appendFileCatch
     ,removeFileCatch
     ,copyFileCatch
@@ -43,6 +44,7 @@ import Data.List(foldl')
 import Data.Maybe(isJust)
 import System.IO
 import System.Directory
+import System.FilePath(takeDirectory, takeFileName)
 import qualified Control.Exception as CE
 import System.IO.Error(ioeGetErrorString)
 import Control.Monad(when)
@@ -242,13 +244,33 @@ writeFileCatch errh fname content = do
     catchIO (writeFileCompat fname content)
             (fileWriteError errh emptyContext noPosition fname)
 
+-- Keep temporary files on the target filesystem. A failed write, close
+-- or rename leaves the existing file intact. The action may rename the
+-- temporary file if it succeeds.
+withTemporary :: ErrorHandle -> FilePath -> (FilePath -> IO a) -> IO a
+withTemporary errh target action =
+    catchIO (CE.bracket create discard action)
+            (fileWriteError errh emptyContext noPosition target)
+  where
+    create = do
+        -- Reject a blocked destination while staging, before any earlier
+        -- file in a batch can be installed.
+        blocked <- doesDirectoryExist target
+        when blocked (fail "Is a directory")
+        (tmp,h) <- openBinaryTempFileWithDefaultPermissions
+                       (takeDirectory target) (takeFileName target)
+        hClose h `CE.onException` removeFile tmp
+        return tmp
+    discard tmp = do
+        exists <- doesFileExist tmp
+        when exists (removeFile tmp)
+
 writeBinaryFileCatch :: ErrorHandle -> FilePath -> [Word8] -> IO ()
 writeBinaryFileCatch errh fname content = do
-    -- check if the directory exists, and report an error if not
     checkDirectory fname (fileWriteError errh emptyContext noPosition fname)
-    -- try to write the file
-    catchIO (B.writeFile fname $ B.pack content)
-            (fileWriteError errh emptyContext noPosition fname)
+    withTemporary errh fname $ \tmp -> do
+        B.writeFile tmp (B.pack content)
+        renameFile tmp fname
 
 appendFileCatch :: ErrorHandle -> FilePath -> String -> IO ()
 appendFileCatch errh fname content = do

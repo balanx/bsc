@@ -29,7 +29,12 @@
   //   input  => tst_z                  3   {Tuple3#(Bit#(1), Bit#(1), Bit#(1))}
   wire   RDY_tst;
   wire   [ 1 : 0 ] tst;
+  wire   tst_tpl_1;  // tst[1:1]
+  wire   tst_tpl_2;  // tst[0:0]
   wire   [ 2 : 0 ] tst_z;
+  wire   tst_z_tpl_1;
+  wire   tst_z_tpl_2;
+  wire   tst_z_tpl_3;
 
 
 `ifndef __EXPANDPORTS_NO_RENAMES__
@@ -37,6 +42,11 @@
   assign add_s[31:0] = add_s_b;
   assign sum_sum = sum[32:1];
   assign sum_cry = sum[0:0];
+  assign tst_tpl_1 = tst[1:1];
+  assign tst_tpl_2 = tst[0:0];
+  assign tst_z[2:2] = tst_z_tpl_1;
+  assign tst_z[1:1] = tst_z_tpl_2;
+  assign tst_z[0:0] = tst_z_tpl_3;
 `endif
 
 `ifndef __EXPANDPORTS_DONT_CREATE_DUT__

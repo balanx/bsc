@@ -1,0 +1,106 @@
+# Instance ports and connections (syntax.md 5.3, 6.2, 7)
+#
+# Handwritten baselines plus the native bridge to an external adder.
+# E0Add.bsv is the sub-module imported by the other tests in this directory.
+
+compile_verilog_pass E0Add.bsv
+
+# Combinational loops through instances are found before scheduling:
+# one instance, two instances in a ring, an inlined module
+compile_verilog_fail_error E2Loop.bsv G0032
+compile_verilog_fail_error E17a.bsv G0032
+compile_verilog_fail_error E17b.bsv G0032
+
+# import BVI without a "path" declaration: the loop is not found;
+# with the "path" declaration it is
+compile_verilog_pass E17c.bsv
+if { $vtest == 1 } {
+    find_regexp mkLoopBVI.v {assign u\$A = u\$SUM \+ 8'd1 ;}
+}
+
+# Lint the whole circuit. A Verilator error must not satisfy a negative test.
+proc check_ip_loop {label top files expect_loop args} {
+    global srcdir subdir vtest
+    if {!$vtest || [auto_execok verilator] eq ""} { return }
+    set dir [file join [absolute $srcdir] $subdir]
+    set cmd [list verilator --lint-only -Wno-fatal --top-module $top {*}$args]
+    foreach f [concat $files add_v.v] { lappend cmd [file join $dir $f] }
+    set rc [catch {exec {*}$cmd 2>@1} out]
+    if {!$rc && [string match "*UNOPTFLAT*" $out] == $expect_loop} {
+        pass "Verilator checks $label"
+    } else {
+        verbose -log $out
+        fail "Verilator checks $label"
+    }
+}
+check_ip_loop "feedback through mkLoopBVI" mkLoopBVI mkLoopBVI.v 1
+erase E17c.bo
+compile_verilog_fail_error E17c.bsv G0032 1 {} {-D WITHPATH}
+
+# BSC sees the declared paths. External feedback and missing declarations
+# can only be checked using the actual IP together with its caller.
+# Force each macro variant through -u without losing the package's
+# record of the previous parent and child.
+set bridge {-D NATIVE_BRIDGE}
+set files {mkBridge.v mkParent.v}
+erase mkParent.v
+compile_verilog_pass E17c.bsv mkParent "$bridge -D FEEDBACK_A"
+check_ip_loop "missing paths" mkParent $files 1
+erase mkParent.v
+compile_verilog_pass E17c.bsv mkParent "$bridge -D FEEDBACK_B"
+check_ip_loop "registered sum" mkParent $files 0 -DREGISTER_SUM
+erase mkParent.v
+compile_verilog_fail_error E17c.bsv G0032 1 mkParent "$bridge -D WITHPATH -D FEEDBACK_A"
+erase mkParent.v
+compile_verilog_pass E17c.bsv mkParent "$bridge -D WITHPATH -D FEEDBACK_B"
+if {$vtest} { find_regexp mkBridge.v {//   a -> y} }
+check_ip_loop "missing B path" mkParent $files 1
+
+set complete "$bridge -D WITHPATH -D WITH_B_PATH"
+foreach pin {A B} {
+    erase mkParent.v
+    compile_verilog_fail_error E17c.bsv G0032 1 mkParent "$complete -D FEEDBACK_$pin"
+}
+erase mkParent.v
+compile_verilog_pass E17c.bsv mkParent $complete
+if {$vtest} { find_regexp mkBridge.v {//   \(a, b\) -> y} }
+check_ip_loop "no feedback" mkParent $files 0
+check_ip_loop "feedback outside BSC" ExternalFeedback mkBridge.v 1 -DEXTERNAL_FEEDBACK
+
+# A structural loop that is never active is still reported,
+# and G0032 cannot be demoted
+compile_verilog_fail_error E17d.bsv G0032
+erase E17d.bo
+compile_verilog_fail_error E17d.bsv G0032 1 {} {-demote-errors G0032}
+if { $vtest == 1 } {
+    find_n_warning E17d.bsv.bsc-vcomp-out S0094 1
+}
+
+# An instance input driven twice
+compile_verilog_fail_error E9Undriven.bsv G0005
+if { $vtest == 1 } {
+    find_n_warning E9Undriven.bsv.bsc-vcomp-out G0010 1
+}
+
+# An instance input not driven: an error, which can be demoted to a
+# warning with the input tied to 0
+compile_verilog_fail_error E9bUndriven.bsv G0066
+erase E9bUndriven.bo
+compile_verilog_pass_warning E9bUndriven.bsv G0066 1 {} {-demote-errors G0066}
+if { $vtest == 1 } {
+    find_regexp mkUndrivenB.v {assign u1\$b = 8'h0 ;}
+}
+
+# An output with an implicit condition
+compile_verilog_fail_error E10Implicit.bsv G0006
+
+# An instance input driven by an expression with an implicit condition
+erase E10Implicit.bo
+compile_verilog_fail_error E10Implicit.bsv G0005 1 {} {-D INPUT_IMPLICIT}
+
+# An always_enabled method called from a conditional rule: only a
+# warning, and the condition is dropped in the Verilog
+compile_verilog_pass_warning E24CondDrive.bsv G0015
+if { $vtest == 1 } {
+    find_regexp mkCondDrive.v {assign u\$a = 8'd1 ;}
+}

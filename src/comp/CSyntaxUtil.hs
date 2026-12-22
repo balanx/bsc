@@ -163,3 +163,9 @@ is_contiguous_seq (0:1:rest) =
                                        | otherwise = Nothing
     in  isJust (foldl check_diff (Just 1) rest)
 is_contiguous_seq _ = False
+
+cToVector :: Bool -> [CExpr] -> CExpr
+cToVector isListN es = cVApply f [vcons es]
+  where vcons [] = CCon (idNil noPosition) []
+        vcons (x:xs) = CCon (idCons noPosition) [x, vcons xs]
+        f = if isListN then idToListN else idToVector

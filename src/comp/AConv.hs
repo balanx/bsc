@@ -32,6 +32,7 @@ import VModInfo(lookupOutputClockWires, lookupOutputResetWire,
                 lookupIfcInoutWire, vArgs, VArgInfo(..))
 import SignalNaming
 import InstNodes(mkInstTree)
+import IStateLoc(stateLocPortStorage)
 
 -- import Wires
 
@@ -142,7 +143,10 @@ getWMsgs = M $ \ s -> (s, wmsgs s)
 
 aConv :: ErrorHandle -> [PProp] -> Flags -> IModule a -> IO APackage
 aConv errh pps flags imod =
-    let itr = makeIdMap (map fst (imod_state_insts imod))
+    -- The wire or register of a native port carries the port name to the
+    -- signal names of its reads.
+    let storage i sv = maybe i (setIdPortStorage i) (stateLocPortStorage (isv_isloc sv))
+        itr = M.fromList [ (i, storage i sv) | (i, sv) <- imod_state_insts imod ]
         state = aInitState errh itr flags
     in  case runStateT (runReaderT (aDo imod) False) state of
           Left emsg -> bsError errh [emsg]
@@ -1039,9 +1043,6 @@ extractRules (IRules sps rs) = rs
 -- # identity map now.
 -- #############################################################################
 
-
-makeIdMap :: [Id] -> IdMap
-makeIdMap ids = M.fromList (zip ids ids)
 
 -- makeIdMap :: [Id] -> IdMap
 -- makeIdMap = M.fromList . concatMap numGroup . sortGroup le

@@ -100,6 +100,8 @@ module Id(
         isNakedInstId,
         setIdDisplayName,
         getIdDisplayName,
+        setIdPortStorage,
+        getIdPortStorage,
         addIdDisplayName,
         getIdInlinedPositions,
         addIdInlinedPositions,
@@ -163,6 +165,9 @@ data IdProp = IdPCanFire
               -- were introduced from bracket syntax
               | IdPParserGenerated
               | IdPIncoherent           -- Used to track incoherent instance matches
+              -- the wire or register that implements a native port, with
+              -- the name of the port, which also names its reads
+              | IdPPortStorage FString
         deriving (Eq, Ord, Show, Generic.Data, Generic.Typeable)
 
 -- #############################################################################
@@ -595,6 +600,14 @@ getIdDisplayName idx =
 
 setIdDisplayName :: Id -> FString -> Id
 setIdDisplayName idx name = addIdProp idx (IdPDisplayName name)
+
+setIdPortStorage :: Id -> FString -> Id
+setIdPortStorage idx port = addIdProp idx (IdPPortStorage port)
+
+getIdPortStorage :: Id -> Maybe FString
+getIdPortStorage idx = case [ port | (IdPPortStorage port) <- getIdProps idx ] of
+                         port : _ -> Just port
+                         [] -> Nothing
 
 addIdDisplayName :: Id -> Id
 addIdDisplayName i =

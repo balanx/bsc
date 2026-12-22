@@ -5,7 +5,7 @@ module BackendNamingConventions
      xLateIdUsingFStringMap,
      xLateFStringUsingFStringMap,
 
-     isRegInst, isClockCrossingRegInst,
+     isRegInst, isClockCrossingRegInst, inlineReg, regOutputId,
      isRegN, isRegUN, isRegA, isRegAligned,
      getRegClock, getRegReset, getRegInit, getRegWidth,
      mkDIN, mkEN, mkQOUT,
@@ -196,6 +196,17 @@ isClockCrossingRegInst :: AVInst -> Bool
 isClockCrossingRegInst avi = isRegInst avi && (length(getAVInputClocks avi) > 1)
 
 -- ---------------
+-- Keep the state output identifier in sync with ARenameIO, even
+-- when a particular register will be inlined later at an output port.
+inlineReg :: Flags -> AVInst -> Bool
+inlineReg flags avi = removeReg flags && isRegInst avi &&
+                      (not (isClockCrossingRegInst avi) || removeCross flags)
+
+regOutputId :: Flags -> AVInst -> Id
+regOutputId flags avi
+  | inlineReg flags avi = mkQOUT avi
+  | otherwise = mkPortName qoutPortStr (promoteAVI avi)
+
 -- Names of ports and parameters on primtive registers
 
 clkPortStr, rstnPortStr :: String
@@ -459,7 +470,7 @@ createVerilogNameMapForAVInst flags avi@(AVInst { avi_vname = inst_id,
         -- create a special map for register instance (without $Q_OUT)
         reg_map = updateVerilogNameMapForReg avi default_map
         -- choose which to return
-        result = if ((removeReg flags) && (isRegInst avi) && ((not (isClockCrossingRegInst avi)) || (removeCross flags)))
+        result = if inlineReg flags avi
                  then reg_map
                  else default_map
     in  -- trace("result =" ++ (ppReadable result)) $

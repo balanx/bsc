@@ -1,0 +1,46 @@
+# Composite interfaces (syntax.md 4.4, 5.4)
+#
+# Baseline: hand-written equivalents of what the compiler will generate,
+# and behaviour of the current BSC that composite interfaces rely on.
+# Tests of the new syntax are added here.
+
+# Type-directed expansion across packages, with Vector and for loops
+compile_verilog_pass E12PortLib.bsv
+compile_verilog_pass E12Use.bsv
+if { $vtest == 1 } {
+    find_regexp mkPass.v {output si_ready;}
+    find_regexp mkPass.v {output co_1_valid;}
+}
+
+# The port wires use "reset_by noReset", so no_default_reset removes RST_N
+compile_verilog_pass E12NoRst.bsv
+if { $vtest == 1 } {
+    find_regexp mkPassNR.v {input  CLK;}
+    find_regexp_fail mkPassNR.v {input  RST_N;}
+}
+
+# Output not assigned: warning and tied to 0
+compile_verilog_pass_warning E13a.bsv S0015
+if { $vtest == 1 } {
+    find_regexp mkE13a.v {assign so_valid = 1'd0 ;}
+}
+
+# Output read before assignment
+compile_verilog_fail_error E13b.bsv S0015
+
+# Assignment to an input field
+compile_verilog_fail_error E13c.bsv T0016 2
+
+# Signals of an instance's sub-interface ports in the parent
+compile_verilog_pass E18c.bsv
+if { $vtest == 1 } {
+    find_regexp mkPassParent.v {assign r = u\$si_ready && u\$co_1_valid ;}
+    find_regexp mkPassParent.v {\.ci_0_x\(u\$ci_0_x\)}
+}
+
+# Flipped via associated type functions: type checking reduces it,
+# but GenWrap treats such fields as value fields
+compile_verilog_fail_error E22Flip.bsv T0043 3
+if { $vtest == 1 } {
+    find_n_error E22Flip.bsv.bsc-vcomp-out T0031 1
+}

@@ -54,7 +54,7 @@ import PPrint
 import PFPrint
 import FileNameUtil
 
-import PreIds(idIsModule, idInout_, idClock, idReset, idInout,
+import PreIds(idBits, idIsModule, idInout_, idClock, idReset, idInout,
               idPreludeRead, idPreludeWrite,
               idReg, id_read, id_write, idRWire, idWHas, idWGet, idWSet,
               idPulseWire, idSend, idFIFO, idFIFOF, idEnq, idDeq, idFirst,
@@ -84,6 +84,7 @@ import TypeAnalysis
 import TypeAnalysisTclUtil
 
 import ABin
+import SpecArtifact(isNative)
 import ABinUtil
 import BinUtil(BinMap, BinFile, HashMap, readBin, sortImportedSignatures)
 import ForeignFunctions(ForeignFuncMap)
@@ -961,9 +962,19 @@ tclType ["bitify",con] = do
     Right t  -> case (analyzeType flags st t) of
                   Left errs -> do reportErrorsToTcl [] errs
                                   return $ TLst [] -- reachable only if no errors
-                  Right ta -> return $ typeAnalysisToBitify ta
+                  Right ta -> return $ typeAnalysisToBitify (hasDerivedBits (tp_binmap g)) ta
 ----------
 tclType xs = internalError $ "tclType: grammar mismatch: " ++ (show xs)
+
+-- A Bits instance alone does not imply a particular order of fields.
+-- Use the defining package, including for types imported through an alias.
+hasDerivedBits :: BinMap Id -> Id -> Bool
+hasDerivedBits packages tid =
+    case ip_csig <$> M.lookup (getIdQualString tid) packages of
+      Just (CSignature _ _ _ ds) ->
+          or [CTypeclass idBits `elem` derivs | Cstruct _ SStruct ik _ _ derivs <- ds,
+                                              iKName ik == tid]
+      Nothing -> False
 
 lookupAndShowTypeInfo :: SymTab -> Id -> Either [EMsg] String
 lookupAndShowTypeInfo symtab tid =
@@ -1458,7 +1469,7 @@ tclSubmodule ["full",modname] =
                   in  -- use "flip" to preserve the method order
                       M.fromListWith (flip (++)) edges
           -- mapping from submods to their ifc type
-          let ifc_map = makeSubmoduleIfcMap hide (apkg_inst_tree apkg)
+          interfaceOf <- submoduleInterfaces hide (apkg_inst_tree apkg)
           -- make the result for an individual AVInst
           let mkInfo avi = do
                   let submodname = getVNameString $ vName $ avi_vmi avi
@@ -1467,7 +1478,7 @@ tclSubmodule ["full",modname] =
                       instpos = getPosition instId
                       docs = findDocs submodname
                       -- some internal probes won't be found, so use Maybe
-                      mtifc = M.lookup instId ifc_map
+                      mtifc = interfaceOf avi
                   (arginfo, ifcinfo) <- getSubmodPortInfo mtifc avi
                   let vmethod_sis = get_method_to_signal_map (avi_vmi avi)
                   let h_ports = concatMap dispPortsModArg arginfo ++
@@ -1508,7 +1519,7 @@ tclSubmodule ["ports",modname] =
               apkg = abemi_apkg abmi
               avis = apkg_state_instances apkg
           -- mapping from submods to their ifc type
-          let ifc_map = makeSubmoduleIfcMap hide (apkg_inst_tree apkg)
+          interfaceOf <- submoduleInterfaces hide (apkg_inst_tree apkg)
           -- make the result for an individual AVInst
           let mkInfo avi = do
                   let vmi = avi_vmi avi
@@ -1516,7 +1527,7 @@ tclSubmodule ["ports",modname] =
                       instId = avi_vname avi
                       instname = getIdString instId
                       -- some internal probes won't be found, so use Maybe
-                      mtifc = M.lookup instId ifc_map
+                      mtifc = interfaceOf avi
                   (arginfo, ifcinfo) <- getSubmodPortInfo mtifc avi
                   let hifcs = map dispIfc ifcinfo
                       hargs = map dispModArg arginfo
@@ -1540,7 +1551,7 @@ tclSubmodule ["porttypes",modname] =
               apkg = abemi_apkg abmi
               avis = apkg_state_instances apkg
           -- mapping from submods to their ifc type
-          let ifc_map = makeSubmoduleIfcMap hide (apkg_inst_tree apkg)
+          interfaceOf <- submoduleInterfaces hide (apkg_inst_tree apkg)
           -- make the result for an individual AVInst
           let mkInfo avi = do
                   let vmi = avi_vmi avi
@@ -1548,7 +1559,7 @@ tclSubmodule ["porttypes",modname] =
                       instId = avi_vname avi
                       instname = getIdString instId
                       -- some internal probes won't be found, so use Maybe
-                      mtifc = M.lookup instId ifc_map
+                      mtifc = interfaceOf avi
                   (arginfo, ifcinfo) <- getSubmodPortInfo mtifc avi
                   let hargs = concatMap dispPortsModArg arginfo
                       hifcs = concatMap dispPortsIfc ifcinfo
@@ -3256,22 +3267,29 @@ remove_yield t =
 ----------------------------------------------------
 -- Submodule interface types
 
-makeSubmoduleIfcMap :: Bool -> InstTree -> M.Map Id Type
-makeSubmoduleIfcMap hide inst_tree =
-    M.fromList (concatMap getTypes (M.elems inst_tree))
- where
-   getTypes i@(Loc { node_type = mt }) =
-       case (nodeChildren hide i) of
-         [(StateVar x)] ->
-             case mt of
-               Just t -> [(x, t)]
-               Nothing -> internalError ("makeSubmoduleIfcMap: no type: " ++
-                                         ppReadable i)
-         nodes -> concatMap getTypes nodes
-   getTypes (Rule {}) = []
-   getTypes (StateVar x) =
-       internalError ("makeSubmoduleIfcMap: no wrapper: " ++ ppReadable x)
-
+-- A native instance may be a direct StateVar, with no wrapper Loc.
+-- Its child's .ba has the original concrete interface, including nested
+-- names that cannot be reconstructed from flattened pin names.
+submoduleInterfaces :: Bool -> InstTree -> IO (AVInst -> Maybe Type)
+submoduleInterfaces hide tree = do
+    g <- readIORef globalVar
+    let native = case tp_mods g of
+            Just (_,_,_,_,_,mods) ->
+                M.fromList [(n, getModuleIfc mi) | (n, mi@(Right m)) <- mods,
+                                                   isNative (abmi_identity m)]
+            Nothing -> M.empty
+        wrappers = M.fromList (concatMap getTypes (M.elems tree))
+        interfaceOf avi
+            | not (avi_user_import avi),
+              Just t <- M.lookup (getVNameString (vName (avi_vmi avi))) native = Just t
+            | otherwise = M.lookup (avi_vname avi) wrappers
+    return interfaceOf
+  where
+    getTypes i@(Loc { node_type = mt }) =
+        case nodeChildren hide i of
+          [StateVar x] -> [(x, t) | Just t <- [mt]]
+          nodes -> concatMap getTypes nodes
+    getTypes _ = []  -- rules, unwrapped instances and internal probes
 
 ----------------------------------------------------
 -- Interface hierarchy
@@ -3373,17 +3391,17 @@ mgetIfcHierarchy instId raw_fields tifc = do
     -- use "expandSyn" to avoid getting back "Alias" as the type analysis
     maifc <- lift $ getTypeAnalysis' (expandSyn tifc) True
     case (maifc) of
-      Just (Interface _ _ _ _ ifc_fs _) -> mapM (getField emptyId) ifc_fs
+      Just (Interface _ _ _ _ ifc_fs ifc_ps) -> catMaybes <$> mapM (getField emptyId) ifc_fs
           where
             ifc_map = M.fromList raw_fields
 
-            -- get the AIF for a flattened name
-            lookupAIF :: Id -> ExceptT String IO RawIfcField
-            lookupAIF i =
-                case (M.lookup i ifc_map) of
-                  Just aif -> return aif
-                  _ -> throwError ("getIfcHierarhcy: not in map: " ++
-                                   ppReadable (instId, i, M.keys ifc_map))
+            -- In a native interface, a field without an implementation is
+            -- a conditional port that does not exist for the actuals (syntax.md 4.5.2).
+            native = not (null [() | PINativeIfc _ <- ifc_ps])
+            present :: Id -> [Maybe IfcField] -> Maybe IfcField
+            present n ffs = case catMaybes ffs of
+                              [] | not (null ffs) -> Nothing
+                              fs -> Just (SubIfc n fs)
             -- get the AIF for its RDY method, if it exists
             lookupRdyAIF i =
                 let -- XXX is there a better way to find the rdy name?
@@ -3399,10 +3417,10 @@ mgetIfcHierarchy instId raw_fields tifc = do
 
             -- get the IfcField for one field
             getField :: Id -> (Bool, Id, Qual Type, [IfcPragma]) ->
-                        ExceptT String IO IfcField
+                        ExceptT String IO (Maybe IfcField)
             getField prefix (_, fId, (_ :=> t), _) = getField' prefix fId t
 
-            getField' :: Id -> Id -> Type -> ExceptT String IO IfcField
+            getField' :: Id -> Id -> Type -> ExceptT String IO (Maybe IfcField)
             getField' prefix fId t = do
                 -- Function for expanding Vectors of subinterfaces
                 -- (or pseudo-interfaces like Clock, Reset, Inout)
@@ -3434,27 +3452,29 @@ mgetIfcHierarchy instId raw_fields tifc = do
                 let mkVecSubIfc fs pfx [] n = do
                        let pfx_n = addToPrefix pfx n
                        ffs <- mapM (getField pfx_n) fs
-                       return (SubIfc n ffs)
+                       return (present n ffs)
                     mkVecSubIfc fs pfx (sz:rest) n = do
                        let pfx_n = addToPrefix pfx n
                            prefs = if (sz == 0)
                                    then []
                                    else map mkNumId [0..(sz-1)]
                        vfs <- mapM (mkVecSubIfc fs pfx_n rest) prefs
-                       return (SubIfc n vfs)
+                       return (present n vfs)
                 -- expand this field
                 ma <- lift $ getTypeAnalysis' (expandSyn t) True
                 let prefix' = if (isEmptyId fId)
                               then prefix -- indicates a Clock/Reset/Inout
                               else addToPrefix prefix fId
                 -- default result (if the type is not a subifc to be expanded)
-                let mkDefault = do aif <- lookupAIF prefix'
-                                   let mrdy_aif = lookupRdyAIF prefix'
-                                   return (Field fId aif mrdy_aif)
+                let mkDefault = case M.lookup prefix' ifc_map of
+                        Just aif -> return (Just (Field fId aif (lookupRdyAIF prefix')))
+                        Nothing | native -> return Nothing
+                                | otherwise -> throwError ("getIfcHierarhcy: not in map: " ++
+                                                 ppReadable (instId, prefix', M.keys ifc_map))
                 case (ma) of
                   Just (Interface _ _ _ _ fs _) -> do
                         ffs <- mapM (getField prefix') fs
-                        return (SubIfc fId ffs)
+                        return (present fId ffs)
                   Just (Vector _ lenTy elemTy _) -> do
                       -- find out if it's a vector of ifcs
                       maelem <- expandVectors lenTy elemTy
@@ -3464,7 +3484,7 @@ mgetIfcHierarchy instId raw_fields tifc = do
                                         then []
                                         else map mkNumId [0..(sz-1)]
                             vfs <- mapM (mkVecSubIfc fs prefix' rest) prefs
-                            return (SubIfc fId vfs)
+                            return (present fId vfs)
                         _ -> mkDefault
                   _ -> mkDefault  -- not an interface to expand
       Nothing ->

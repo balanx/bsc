@@ -1,0 +1,30 @@
+# Module header and generated interface (syntax.md 4.1, 4.3, 6.1)
+#
+# Baseline: behaviour of the current BSC that the new syntax relies on.
+# Tests of the new syntax are added here.
+
+# Sub-interface ports are named with "_" (syntax.md 4.3)
+compile_verilog_pass E1Naming.bsv
+if { $vtest == 1 } {
+    find_regexp mkE1.v {output si_ready;}
+    find_regexp mkE1.v {output ci_0_ready;}
+}
+
+# "mkTest u4;" parses as a variable declaration, so there is no
+# short instantiation form (syntax.md 6.1)
+compile_verilog_pass_warning E5Decl.bsv P0103
+
+# "assign" is already a keyword. Port assignments use "=".
+compile_verilog_fail_error E6Kw.bsv P0005
+
+# Export rules for the generated interface (syntax.md 4.3):
+# exporting only the module gives T0010, exporting the type without (..)
+# hides the fields (T0139), and a type parameter used only in the body
+# cannot be inferred (T0035) until the interface type is annotated
+compile_verilog_fail_error E20Lib.bsv T0010
+erase E20Lib.bo
+compile_verilog_fail_error E20Use.bsv T0139 2 {} {-D EXPORT_IFC}
+erase E20Lib.bo
+compile_verilog_fail_error E20Use.bsv T0035 1 {} {-D EXPORT_IFC_FIELDS}
+erase E20Lib.bo
+compile_verilog_pass E20bUse.bsv {} {-D EXPORT_IFC_FIELDS}

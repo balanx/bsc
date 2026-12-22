@@ -273,6 +273,8 @@ instances.
 >          (Just var, _) -> cvtErr pos (ENonTerminalFunctionAssign (pvpString var) (endKeyword flags))
 >          (Nothing, _) ->
 >              do mkUpdate vars expr (convImperativeStmtsToCExpr blockPos flags atEnd rest) cLetSeq
+> convImperativeStmtsToCExpr blockPos flags atEnd (ISAssign pos _ _ : rest) =
+>     cvtErr pos (ENativePortDrive assignTargetError)
 > convImperativeStmtsToCExpr blockPos flags atEnd (ISUpdate pos struct expr : rest) =
 >     do case maybeUpdateFn pos struct of
 >          Nothing    -> cvtErr pos (EBadStructUpdate ("1:"++pvpString struct))
@@ -566,10 +568,10 @@ XXX perhaps should see whether the following few clauses could share code
 >            return (Cinterface pos Nothing methods)
 >     | otherwise =
 >         cvtErr pos (ENonTerminalMethodsOrSubinterfaces (endKeyword flags))
-> convImperativeStmtsToCExpr blockPos flags atEnd stmts@(ISRule pos _ _ _ : rest)
+> convImperativeStmtsToCExpr blockPos flags atEnd stmts@(ISRule pos _ _ _ _ : rest)
 >     | atEnd && all isISRule rest =
->         do let rules = [rule | ISRule _ _ _ rule <- stmts]
->                prags = concat [ps | ISRule _ _ ps _ <- stmts]
+>         do let rules = [rule | ISRule _ _ _ _ rule <- stmts]
+>                prags = concat [ps | ISRule _ _ ps _ _ <- stmts]
 >            return (Crules prags rules)
 >     | otherwise = cvtErr pos (ENonTerminalRules (endKeyword flags))
 > convImperativeStmtsToCExpr blockPos flags _ [ISNakedExpr pos expr] = return expr
@@ -635,8 +637,9 @@ argument) ought to be documented.
 
 > makeResultCStmts :: Position -> [Id] -> CExpr -> [IdProp]
 >                  -> SEM [EMsg] ISConvState [CStmt]
-> makeResultCStmts pos updatedVars inside props =
->     do let resultId = addIdProps (idTheResult pos) props
+> makeResultCStmts pos updatedVars expr props =
+>     do let inside = expr
+>            resultId = addIdProps (idTheResult pos) props
 >            patVars = pMkTuple pos $ map CPVar updatedVars
 >            processDeclInfo (Just (Just t, [])) = Just t
 >            processDeclInfo _ = Nothing
@@ -696,6 +699,8 @@ endfunction
 >          (Just var, _)  -> cvtErr pos (ENonTerminalFunctionAssign (pvpString var) Nothing)
 >          (Nothing, _) -> mkUpdate vars expr (convImperativeStmtsToCStmts c_mt_me atEnd rest) sletFn
 
+> convImperativeStmtsToCStmts c_mt_me atEnd (ISAssign pos _ _ : rest) =
+>     cvtErr pos (ENativePortDrive assignTargetError)
 > convImperativeStmtsToCStmts c_mt_me atEnd (ISUpdate pos struct expr : rest) =
 >     do case maybeUpdateFn pos struct of
 >          Nothing    -> cvtErr pos (EBadStructUpdate ("2:"++pvpString struct))
@@ -1138,8 +1143,8 @@ endfunction
 
 > convImperativeStmtsToCStmts  c_mt_me@(context,_,_) atEnd all@(ISNakedExpr pos expr : rest)
 >                              | (isModuleContext context) =
->     let getIdDef (CApply (CVar id_def) _) =  if (getIdBase id_def /= fsF) then (Just id_def) else Nothing
->         getIdDef (CVar id_def)            =  if (getIdBase id_def /= fsF) then (Just id_def) else Nothing
+>     let getIdDef (CApply (CVar id_def) _) =  if (getIdBase id_def /= fsF && not (isInternal id_def)) then (Just id_def) else Nothing
+>         getIdDef (CVar id_def)            =  if (getIdBase id_def /= fsF && not (isInternal id_def)) then (Just id_def) else Nothing
 >         getIdDef _                        =  Nothing
 >     in do body <- convImperativeStmtsToCStmts c_mt_me atEnd rest
 >           let id_def  = getIdDef expr
@@ -1161,12 +1166,12 @@ endfunction
 > convImperativeStmtsToCStmts _ _ (ISReturn pos _ : _) =
 >     cvtErr pos (ENonTerminalReturn Nothing)
 
-> convImperativeStmtsToCStmts c_mt_me@(context,_,_) atEnd (ISRule pos name ps rule : rest)
+> convImperativeStmtsToCStmts c_mt_me@(context,_,_) atEnd (ISRule pos name ps _ rule : rest)
 >                             | (isModuleContext context) =
 >     do let addRules = CVar (idAddRulesAt pos)
->            isRule (ISRule _ _ _ _)  = True
+>            isRule (ISRule _ _ _ _ _)  = True
 >            isRule _                 = False
->            theRPs (ISRule _ _ p r) = (r,p)
+>            theRPs (ISRule _ _ p _ r) = (r,p)
 >            theRPs _ = undefined -- guarded by "span" (next line below)
 >            (isrules,new_rest) = span isRule rest
 >            (rules,pragss) = unzip ((rule,ps) : map theRPs isrules)
@@ -1175,11 +1180,11 @@ endfunction
 >        let nameExpr = mkNameExpr id_name
 >        return (CSExpr (Just nameExpr) (cApply 14 addRules [Crules (concat pragss) rules]) : body)
 
-> convImperativeStmtsToCStmts c_mt_me atEnd (ISRule pos name ps rule : rest) =
+> convImperativeStmtsToCStmts c_mt_me atEnd (ISRule pos name ps _ rule : rest) =
 >     do let addRules = CVar (idAddRulesAt pos)
->            isRule (ISRule _ _ _ _)  = True
+>            isRule (ISRule _ _ _ _ _)  = True
 >            isRule _                 = False
->            theRPs (ISRule _ _ p r) = (r,p)
+>            theRPs (ISRule _ _ p _ r) = (r,p)
 >            theRPs _ = undefined -- guarded by "span" (next line below)
 >            (isrules,new_rest) = span isRule rest
 >            (rules,pragss) = unzip ((rule,ps) : map theRPs isrules)
@@ -2519,7 +2524,7 @@ Check for use of unassigned variables; if any are found, report errors
 >        let unassignedVars =
 >                S.toList (declaredVars `S.difference` normallyAssignedVars)
 >        cvtWarns [(getPosition v, WNeverAssigned (pvpString v))
->                  | v <- unassignedVars]
+>                  | v <- unassignedVars, not (isInternal v)]
 >        return (concat stmtss')
 
 The next (monadic) function replaces the identifiers in [ImperativeStatement]
@@ -2601,6 +2606,9 @@ XXX   Detecting function argument collisions TBD
 >        mapIdOrTupleM_ (\ v -> assign pos v atype) varsWithProps
 >        return [ISEqual pos varsWithProps expr]
 
+> checkImperativeStmt mi stmt@(ISAssign pos lhs rhs) =
+>     do detectUnassignedUses rhs
+>        return [stmt]
 > checkImperativeStmt mi stmt@(ISUpdate pos (CSub2 lhs hi lo) rhs) =
 >     do detectBadStruct pos lhs
 >        let var = fromJust (structVar lhs)
@@ -2702,12 +2710,12 @@ XXX   Detecting function argument collisions TBD
 >        warnShadowDefl defl'
 >        popState
 >        return [ISMethod pos defl']
-> checkImperativeStmt mi stmt@(ISRule pos name prags rule@(CRule _ _ _ _)) =
+> checkImperativeStmt mi stmt@(ISRule pos name prags _ rule@(CRule _ _ _ _)) =
 >     do detectUnassignedUsesRule rule
 >        declare pos name (Just (tRulesAt pos)) []
 >        assign pos name ATNormal
 >        return [stmt]
-> checkImperativeStmt mi stmt@(ISRule pos name prags (CRuleNest _ _ quals rules)) =
+> checkImperativeStmt mi stmt@(ISRule pos name prags _ (CRuleNest _ _ quals rules)) =
 >     do pushState
 >        detectUnassignedUsesQuals quals
 >        mapM_ detectUnassignedUsesRule rules
@@ -3069,3 +3077,7 @@ detect whether assignment is to the fake "uninitialized" value
 >    | otherwise = mkQId (getPosition a) a_pkg (concatFString [a_name, (mkFString "__"), b_name])
 >    where (a_pkg, a_name) = getIdFStrings a
 >          (b_pkg, b_name) = getIdFStrings b
+
+> -- An 'assign' left after port lowering does not name a drivable port.
+> assignTargetError :: String
+> assignTargetError = "'assign' drives an output of this module or an input of an instance. Use '=' to update a variable."

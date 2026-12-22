@@ -8,6 +8,7 @@ module IStateLoc (
   ,stateLocToHierName
   ,stateLocToPrefix
   ,stateLocToId
+  ,stateLocPortStorage
   ,stateLocAndNameToRuleId
   ,addStateLocToPragmaRuleId
   ,createSuffixedId
@@ -356,6 +357,13 @@ newIStateLoc_other _ _ _ _ [] = internalError "newIStateLoc_other"
 stateLocToId :: IStateLoc -> Id
 stateLocToId (x:_) = toStateName $ isl_prefix x
 stateLocToId _ = toStateName noName
+
+-- The port whose wire or register this instance is. The instances inside
+-- the library module of the wire or register have names starting with "_".
+stateLocPortStorage :: IStateLoc -> Maybe FString
+stateLocPortStorage locs = case dropWhile isl_inst_ignore_name locs of
+    loc : _ -> getIdPortStorage (isl_inst_id loc)
+    [] -> Nothing
 
 hasIgnore :: IStateLoc -> Bool
 hasIgnore [] = False

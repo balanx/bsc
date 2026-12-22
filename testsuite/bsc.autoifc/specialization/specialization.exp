@@ -1,0 +1,255 @@
+# Separate generation and specialization (syntax.md 8)
+#
+# E25 preserves the handwritten wrappers as a baseline.
+# The same actuals reached from two branches (two packages that first
+# elaborate other modules) give the same Verilog; E25B writes the type
+# actuals as a typedef alias and TAdd#(2,2)
+compile_verilog_pass E25A.bsv
+compile_verilog_pass E25B.bsv
+if { $vtest == 1 } {
+    # The key line names the package that this comparison normalizes.
+    compare_file_filtered mkSpecB.v mkSpecA.v {-e s/mkSpecA/mkSpecX/g -e s/mkSpecB/mkSpecX/g -e s/E25A::/E25X::/g -e s/E25B::/E25X::/g}
+}
+
+# Control: a different value actual (k = 4) gives different Verilog
+compile_verilog_pass E25C.bsv
+if { $vtest == 1 } {
+    find_regexp mkSpecA.v {m_regs_0 <= `BSV_ASSIGNMENT_DELAY 8'd3;}
+    find_regexp mkSpecC.v {m_regs_0 <= `BSV_ASSIGNMENT_DELAY 8'd4;}
+}
+
+# The value actual of mkSpecA written as an expression (1 + 2) that is
+# evaluated inside mkWork: the logic is the same as for k = 3, but the
+# numbering of the temporary names (__h/__d) shifts, so the actuals must be
+# turned into constants before each specialization is elaborated on its own
+compile_verilog_pass E25D.bsv
+if { $vtest == 1 } {
+    compare_file_filter_ids mkSpecD.v mkSpecA.v {-e s/mkSpecA/mkSpecX/g -e s/mkSpecD/mkSpecX/g -e s/E25A::/E25X::/g -e s/E25D::/E25X::/g}
+    set d [file join [absolute $srcdir] $subdir]
+    set f [open [file join $d mkSpecA.v]]; set va [string map {mkSpecA mkSpecX E25A:: E25X::} [read $f]]; close $f
+    set f [open [file join $d mkSpecD.v]]; set vd [string map {mkSpecD mkSpecX E25D:: E25X::} [read $f]]; close $f
+    if { $va ne $vd } {
+        pass "temporary names in `mkSpecD.v' are numbered differently from `mkSpecA.v'"
+    } else {
+        fail "temporary names in `mkSpecD.v' should be numbered differently from `mkSpecA.v'"
+    }
+}
+
+# Demand-driven roots. A warning on the declaration is suppressible.
+proc spec_absent {file} {
+    global srcdir subdir vtest
+    if {!$vtest} {return}
+    if {[file exists [file join [absolute $srcdir] $subdir $file]]} {
+        fail "unexpected generated file $file"
+    } else {
+        pass "no $file"
+    }
+}
+
+compile_verilog_pass_warning SpecAttrs.bsv G0136 1
+spec_absent mkIgnored.v
+erase SpecAttrs.bo
+compile_verilog_pass_warning SpecAttrs.bsv S0080 1 mkIgnored {-suppress-warnings G0136}
+spec_absent mkUnused.v
+if {$vtest} {
+    find_regexp mkIgnored.v {^// key: SpecAttrs::mkIgnored$}
+}
+
+compile_verilog_fail_error SpecGraph.bsv G0137 1 mkTree
+foreach define {{} {-D VIA_INLINE}} {
+    erase SpecGraph.bo
+    compile_verilog_fail_error SpecGraph.bsv G0138 1 mkCycle $define
+}
+foreach define {{} {-D LONG_FIRST}} {
+    erase SpecGraph.bo
+    compile_verilog_fail_error SpecGraph.bsv G0139 1 mkDeep "-specialization-max-depth 2 $define"
+}
+erase SpecGraph.bo
+compile_verilog_pass_warning SpecGraph.bsv G0140 1 mkShort {-specialization-max-depth 2 -specialization-warn-limit 1}
+spec_absent mkInline.v
+if {$vtest} {
+    set tree1 [spec_name {SpecGraph::mkTree|n=1}]
+    set tree0 [spec_name {SpecGraph::mkTree|n=0}]
+    find_regexp $tree1.v "$tree0 a\\("
+    find_regexp $tree1.v "$tree0 b\\("
+}
+compile_verilog_pass_no_warning SpecGraph.bsv mkShort {-specialization-warn-limit 0}
+# A legacy root that instantiates native modules cannot be instantiated.
+erase SpecGraph.bo
+compile_verilog_fail_error SpecGraph.bsv G0145 1 mkAbove {-D MIDDLE}
+if {$vtest} {
+    find_regexp SpecGraph.bsv.bsc-vcomp-out {`mkOld' instantiates native modules}
+}
+# Without (* synthesize *), mkOld is inlined into mkAbove (syntax.md 6.1).
+erase SpecGraph.bo
+compile_verilog_pass_no_warning SpecGraph.bsv mkAbove {-D MIDDLE -D INLINE_OLD}
+if {$vtest} {
+    set tree0 [spec_name {SpecGraph::mkTree|n=0}]
+    find_regexp mkAbove.v "^  $tree0 u_t\\("
+}
+
+compile_verilog_pass_no_warning SpecValues.bsv mkValues
+if {$vtest} {
+    find_regexp [spec_name {SpecValues::mkScalar|i=-3|j=4|k=5|b=False}].v {^// key: SpecValues::mkScalar\|i=-3\|j=4\|k=5\|b=False$}
+    find_regexp [spec_name {SpecValues::mkRecord|s="a|=\n\"\\"|f=0x1.999999999999ap-4|v=[{x=3,d=2,flag=True},{x=3,d=2,flag=True}]}].v {s="a\|=\\n\\"\\\\"\|f=0x1\.999999999999ap-4\|v=\[\{x=3,d=2,flag=True\},\{x=3,d=2,flag=True\}\]}
+    find_regexp [spec_name {SpecValues::mkConfig|value={x=0}}].v {value=\{x=0\}}
+    find_regexp [spec_name {SpecValues::mkPair|pair={fst=1,snd=2}}].v {pair=\{fst=1,snd=2\}}
+    # A constructor is named, with or without a payload.
+    find_regexp [spec_name {SpecValues::mkOption|m=Invalid}].v {^// key: SpecValues::mkOption\|m=Invalid$}
+    find_regexp [spec_name {SpecValues::mkOption|m=Valid(3)}].v {^// key: SpecValues::mkOption\|m=Valid\(3\)$}
+}
+erase SpecValues.bo
+compile_verilog_fail_error SpecValues.bsv G0135 1 mkNested
+if {$vtest} {
+    find_regexp SpecValues.bsv.bsc-vcomp-out {mkNested\.child\.u\.pair}
+}
+
+compile_verilog_pass_no_warning SpecClocks.bsv mkDomains
+if {$vtest} {
+    set clocked [spec_name {SpecClocks::mkClocked|n=5}]
+    set chosen3 [spec_name {SpecClocks::mkChosen|k=3}]
+    set chosen9 [spec_name {SpecClocks::mkChosen|k=9}]
+    find_regexp $clocked.v {^// key: SpecClocks::mkClocked\|n=5$}
+    find_regexp mkDomains.v "$clocked v\\(\\.CLK_c2\\(CLK_c3\\)"
+    find_regexp mkDomains.v {\.RST_N_r2\(RST_N_r3\)}
+    find_regexp mkDomains.vlist "^$chosen3\\.v\$"
+    find_regexp mkDomains.vlist "^$chosen9\\.v\$"
+    find_regexp $chosen3.v {^// key: SpecClocks::mkChosen\|k=3$}
+    find_regexp $chosen9.v {^// key: SpecClocks::mkChosen\|k=9$}
+}
+
+compile_verilog_fail_error SpecDollar.bsv G0141 1 mkDollars {-D CLASH -remove-dollar}
+erase SpecDollar.bo
+compile_verilog_pass_no_warning SpecDollar.bsv mkDollars {-remove-dollar}
+if {$vtest} {
+    find_regexp mkA_B.v {^// key: SpecDollar::mkA\$B$}
+    find_regexp mkDollars.vlist {^mkA_B\.v$}
+}
+
+compile_verilog_pass_no_warning SpecContext.bsv mkCtx
+if {$vtest} {
+    find_regexp mkCtx.vlist {^mkCompute\.v$}
+}
+
+compile_verilog_fail_error SpecDiag.bsv S0015 1 mkDiag
+if {$vtest} {
+    find_regexp SpecDiag.bsv.bsc-vcomp-out {During elaboration of `SpecDiag::mkWide\|w=16' at "SpecDiag.bsv", line 12,\s+column 9}
+    find_regexp_fail SpecDiag.bsv.bsc-vcomp-out [spec_name {SpecDiag::mkWide|w=16}]
+}
+
+# A module alias names one configuration of a native module. It is
+# generated only when selected with -g or instantiated by a generated parent.
+compile_verilog_pass_no_warning SpecAlias.bsv mkExample_w8
+if {$vtest} {
+    find_regexp mkExample_w8.v {^// key: SpecAlias::mkExample_w8$}
+    find_regexp mkExample_w8.v {output reg \[7 : 0\] q;}
+    find_regexp mkExample_w8.v {8'd16}
+    find_regexp_fail mkExample_w8.v {mkExample_[0-9a-f]{16}}
+    find_regexp mkExample_w8.vlist {^mkExample_w8\.v$}
+}
+spec_absent mkExample_w4.v
+erase SpecAlias.bo
+compile_verilog_pass_no_warning SpecAlias.bsv mkAliasTop
+if {$vtest} {
+    set example [spec_name {SpecAlias::mkExample|w=8|t=Prelude::Bool|depth=16}]
+    find_regexp mkAliasTop.v {mkExample_w8 a\(}
+    find_regexp mkAliasTop.v "$example b\\("
+    find_regexp mkAliasTop.vlist {^mkExample_w8\.v$}
+    find_regexp mkAliasTop.vlist "^$example\\.v\$"
+}
+compile_verilog_pass_no_warning SpecAliasUse.bsv mkAliasUse
+if {$vtest} {
+    find_regexp mkAliasUse.v {mkExample_w8 u\(}
+}
+foreach {define message} {
+    NOT_NATIVE {is not a module with a port list}
+    MISSING_TYPES {has 1 type parameter}
+    NO_PARAMS {no parameters other than Clock and Reset}
+    CLOCK_ONLY {no parameters other than Clock and Reset}
+    CLOCK_MIXED {also has Clock or Reset parameters}
+    NESTED {must be defined at package scope}
+    SHAPE {must instantiate a native module}
+} {
+    compile_fail_error SpecAliasErrors.bsv P0228 1 "-D $define"
+    find_regexp SpecAliasErrors.bsv.bsc-out $message
+}
+compile_fail_error SpecAliasErrors.bsv P0027 1 {-D ATTRIBUTES}
+compile_verilog_fail_error SpecAliasErrors.bsv G0135 1 mkBad {-D DYNAMIC}
+if {$vtest} {
+    find_regexp SpecAliasErrors.bsv.bsc-vcomp-out {Module argument `mkBad\.k'}
+}
+
+# Native roots are elaborated in the order of -g (syntax.md 8.1). The options
+# come first, so "mkB {-g mkA}" means -g mkA -g mkB.
+compile_verilog_pass SpecRoots.bsv mkB {-g mkA}
+if {$vtest} {
+    find_regexp SpecRoots.bsv.bsc-vcomp-out {root A(.|\n)*leaf(.|\n)*root B}
+}
+erase SpecRoots.bo
+compile_verilog_pass SpecRoots.bsv mkA {-g mkB}
+if {$vtest} {
+    find_regexp SpecRoots.bsv.bsc-vcomp-out {root B(.|\n)*leaf(.|\n)*root A}
+}
+# The first error stops the compilation, unless -continue-after-errors
+# is given. Then each root that fails reports its error, the others are
+# generated with their lists, and a failed child is reported only once.
+erase SpecRoots.bo
+foreach f {mkOk.v mkOk.vlist mkA.vlist mkB.vlist} { erase $f }
+compile_verilog_fail_error SpecRoots.bsv S0015 1 mkB {-D ERRORS -g mkOk -g mkA}
+if {$vtest} {
+    find_regexp SpecRoots.bsv.bsc-vcomp-out {error in A}
+    find_regexp mkOk.v {module mkOk}
+    spec_absent mkOk.vlist
+}
+erase SpecRoots.bo
+erase mkOk.v
+compile_verilog_fail_error SpecRoots.bsv S0015 2 mkOk {-D ERRORS -continue-after-errors -g mkA -g mkB}
+if {$vtest} {
+    find_regexp SpecRoots.bsv.bsc-vcomp-out {error in A(.|\n)*error in B}
+    find_regexp mkOk.vlist {^mkOk\.v$}
+    spec_absent mkA.vlist
+    spec_absent mkB.vlist
+}
+erase SpecRoots.bo
+compile_verilog_fail_error SpecRoots.bsv S0015 1 mkB {-D BAD_LEAF -continue-after-errors -g mkA}
+if {$vtest} {
+    find_regexp SpecRoots.bsv.bsc-vcomp-out {root A(.|\n)*bad leaf(.|\n)*root B}
+}
+
+# Extra clocks and resets of a root become its clock and reset ports.
+compile_verilog_pass_no_warning SpecRootClock.bsv mkRootDirect
+if {$vtest} {
+    find_regexp mkRootDirect.v {^// key: SpecRootClock::mkRootDirect$}
+    find_regexp mkRootDirect.v {^  input  CLK_c2;$}
+    find_regexp mkRootDirect.v {^  input  RST_N_r2;$}
+}
+erase SpecRootClock.bo
+compile_verilog_fail_error SpecRootClock.bsv G0137 1 mkRootValue
+# Bluesim elaborates the same root. It has an input port, so it cannot be
+# the top level of a simulation (G0062, syntax.md 4.1), as for an
+# always_enabled method. The other links use legacy testbenches.
+erase SpecRootClock.bo
+compile_object_pass SpecRootClock.bsv mkRootDirect
+link_objects_fail_error mkRootDirect mkRootDirect G0062
+# A root with output ports only links directly.
+erase SpecRootClock.bo
+compile_object_pass SpecRootClock.bsv mkRootOut
+link_objects_pass mkRootOut mkRootOut
+
+# Each group needs its own clean bdir and vdir and several bsc processes.
+if {$vtest} {
+    set script [file join [absolute $srcdir] $subdir check_files.py]
+    if {[catch {exec python3 $script --list 2>@1} groups] || $groups eq ""} {
+        verbose -log $groups
+        fail "specialization files test discovery"
+        return
+    }
+    foreach group $groups {
+        if {[catch {exec python3 $script $bsc $group 2>@1} out]} {
+            verbose -log $out
+            fail "specialization files $group"
+        } else {
+            pass "specialization files $group"
+        }
+    }
+}

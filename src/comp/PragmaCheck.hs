@@ -1,5 +1,5 @@
 module PragmaCheck ( checkModuleArgPragmas,
-                     checkModulePortNames,
+                     checkModulePortNames, checkMethodPragmas,
                      ArgInfo(..),
                      extractVTPairs,
                      renamePProps
@@ -405,6 +405,21 @@ mkPortName def_pfx Nothing Nothing i
   | i == emptyId       = setIdBase i (getIdBase def_pfx)
   | otherwise = mkIdPre (concatFString [(getIdBase def_pfx), fsUnderscore]) i
 
+
+-- Both generated wrappers and direct native boundaries expose flattened
+-- field names to the scheduler.
+checkMethodPragmas :: [PProp] -> [Id] -> ErrorMonad ()
+checkMethodPragmas pps fields =
+    case [ (getPosition i, EAttributeIdNotAMethod (getIdString i))
+         | pp <- pps, path <- names pp, let i = flattenUSId path,
+           i `notElem` fields ] of
+        [] -> return ()
+        errs -> EMError errs
+  where
+    names (PPalwaysReady is) = is
+    names (PPalwaysEnabled is) = is
+    names (PPenabledWhenReady is) = is
+    names _ = []
 
 -- This is the entry point for checking module port names (both arguments
 -- and interface ports).  This is

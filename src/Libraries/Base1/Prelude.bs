@@ -1,7 +1,7 @@
 package Prelude(
         {-Add(..), Max(..), Log(..),-}
         Functor(..), (<$>), Applicative(..), Monad(..), MonadFix(..),
-        Bits(..), Eq(..),
+        Bits(..), Eq(..), Flip__(..), Flipped, TIf__(..), TIf,
         Literal(..), RealLiteral(..), SizedLiteral(..), StringLiteral(..),
         Ord(..), Bounded(..), Bitwise(..), BitReduction(..), FShow(..), DefaultValue(..),
         PrimParam(..), PrimPort(..),
@@ -125,6 +125,18 @@ package Prelude(
         (===), (!==),
         PrimUnit(..),
         Reg(..), mkReg, mkRegU, mkRegA, asReg, readReg, writeReg, asIfc,
+        InputPort__, OutputPort__, PortSink__, withIfcType__, checkPortParam__, setModuleName__,
+        inputPort__, outputPort__, outputStorageView__, newPortSink__, inputSink__, outputSink__,
+        PortGroupOp__(..), PortSide__(..),
+        newGroup__, finishGroup__, bindGroup__, exposeGroup__, connectGroups__,
+        localInput__, localOutput__, inputEndpoint__, outputEndpoint__,
+        connectLeaf__, legacyResult__,
+        bindInput__, bindOutput__, exposeInput__, exposeOutput__,
+        readInput__, readOutput__, sinkValue__,
+        portDrive__, portFinish__, portGuard__,
+        absentInput__, absentOutput__, absentValue__, absentGroup__, portCondition__, finishOutput__,
+        portPresent__, portPresentBit__, absentSink__, portCast__,
+        portFullMask__, portFieldMask__, portBitMask__, portIndexMask__,
         Maybe(..), unJust, isJust, isValid, validValue, fromMaybe,
         Either(..), isLeft, isRight, either,
         Empty(..),
@@ -3132,6 +3144,299 @@ primitive primNoRules :: Rules
 primitive primModuleBind :: Module a -> (a -> Module b) -> Module b
 primitive primModuleReturn :: a -> Module a
 
+-- Explicit type arguments constrain even phantom interface parameters.
+withIfcType__ :: (IsModule m c) => StarArg i -> m i -> m i
+withIfcType__ _ x = x
+
+primitive primPortParam :: Position__ -> String -> a -> Module ()
+
+checkPortParam__ :: (IsModule m c) => Position__ -> String -> a -> m ()
+checkPortParam__ pos name x = liftModule (primPortParam pos name x)
+
+primitive primSetModuleName :: Position__ -> String -> String -> a -> a
+
+-- (* setModuleName = name *) in the body of the native module owner.
+setModuleName__ :: (Monad m) => Position__ -> String -> String -> m ()
+setModuleName__ pos owner name = do
+    {-# hide #-}
+    _name <- return name
+    primSetModuleName pos owner _name (return ())
+
+-- Each composite declaration supplies both directions of this relation.
+class coherent Flip__ a b | a -> b, b -> a where
+    type Flipped a = b
+
+-- The type of a port whose declarations differ by a condition on type
+-- parameters (syntax.md 4.5.4). The frontend writes the condition as 1 or 0.
+class coherent TIf__ c a b r | c a b -> r where
+    type TIf c a b = r
+instance TIf__ 1 a b a where {}
+instance TIf__ 0 a b b where {}
+
+-- Inside a static branch whose condition selects one declaration, the
+-- port has that declaration's type. Elaboration returns the argument.
+primitive primPortCast :: a -> b
+portCast__ :: a -> b
+portCast__ x = primPortCast x
+
+-- The frontend gives the two directions distinct, abstract types.  The
+-- sink and its number are private to an elaboration, never hardware state.
+struct InputPort__ a = { portPut__ :: Bit (SizeOf a) -> Action; inputId__ :: PortSink__ a }
+struct OutputPort__ a = { portGet__ :: Bit (SizeOf a); outputId__ :: PortSink__ a }
+struct PortSink__ a = { portId__ :: Integer }
+
+-- A conditional port that does not exist for the actual parameters keeps
+-- its field, with this sink number. Using its value is an error.
+primitive primPortAbsent :: Position__ -> String -> a
+-- A drive (its text) or a read (empty) of an absent port.
+primitive primPortAbsentUse :: Position__ -> String -> a
+primitive primPortCondition :: Position__ -> String -> Bit 1 -> Module Bool
+
+absentPort__ :: Integer
+absentPort__ = -2
+
+portPresent__ :: PortSink__ a -> Bool
+portPresent__ p = p.portId__ /= absentPort__
+
+-- The elaborator tests presence on the bit, not on the Bool value.
+portPresentBit__ :: PortSink__ a -> Bit 1
+portPresentBit__ p = primOrd (portPresent__ p)
+
+absentInput__ :: (Bits a n) => Position__ -> String -> InputPort__ a
+absentInput__ pos name =
+    inputWithId__ (primPortAbsent pos name) absentPort__
+
+absentOutput__ :: (Bits a n) => Position__ -> String -> OutputPort__ a
+absentOutput__ pos name =
+    outputWithId__ (primPortAbsent pos name) absentPort__
+
+absentSink__ :: PortSink__ a
+absentSink__ = PortSink__ { portId__ = absentPort__ }
+
+absentValue__ :: Position__ -> String -> a
+absentValue__ pos name = primPortAbsent pos name
+
+-- The condition of a port must be known before the module is built.
+portCondition__ :: (IsModule m c) => Position__ -> String -> Bool -> m Bool
+portCondition__ pos text cond = liftModule (primPortCondition pos text (primOrd cond))
+
+-- The ports of a module are values of InputPort__ and OutputPort__. A port
+-- declared in the port list is registered when the module returns its
+-- interface (bindInput__, bindOutput__). A leaf of a composite port is
+-- registered when it is allocated (localInput__, localOutput__). Both use
+-- the same constructors below.
+inputPort__ :: (Bits a n) => (Bit n -> Action) -> InputPort__ a
+inputPort__ f = inputWithId__ f (-1)
+
+inputWithId__ :: (Bits a n) => (Bit n -> Action) -> Integer -> InputPort__ a
+inputWithId__ f k = InputPort__ { portPut__ = f; inputId__ = PortSink__ {portId__ = k} }
+
+-- Output registers expose the stored bits directly. Only local reads
+-- and writes need the user's Bits encoding.
+outputPort__ :: (Bits a n) => Bit n -> OutputPort__ a
+outputPort__ x = outputWithId__ x (-1)
+
+outputWithId__ :: (Bits a n) => Bit n -> Integer -> OutputPort__ a
+outputWithId__ x k = OutputPort__ { portGet__ = x; outputId__ = PortSink__ {portId__ = k} }
+
+outputStorageView__ :: (Bits a n) => Reg (Bit n) -> Reg a
+outputStorageView__ r = interface Reg {
+    _read = unpack r._read;
+    _write x = r._write (pack x) }
+
+-- The boundary adapter and the inline implementation share one registration
+-- protocol.  Copying an interface copies the number, not the driver table.
+primitive primPortInput :: Position__ -> String -> Bit n -> (Bit n -> PrimAction) -> Module Integer
+primitive primPortOutput :: Position__ -> String -> Module Integer
+primitive primPortExpose :: Integer -> Module ()
+-- Note that an output of an instance is used (see G0134).
+primitive primPortWatch :: Integer -> a -> a
+primitive primPortRead :: Position__ -> Integer -> Bit n
+
+bindInput__ :: (IsModule m c, Bits a n) =>
+    Position__ -> String -> InputPort__ a -> m (InputPort__ a)
+bindInput__ pos name p =
+  if portPresent__ p.inputId__ then do
+    k <- liftModule (primPortInput pos name (0 :: Bit n)
+                        (\x -> toPrimAction (p.portPut__ x)))
+    return (inputWithId__ p.portPut__ k)
+  else return p
+
+bindOutput__ :: (IsModule m c, Bits a n) =>
+    Position__ -> String -> OutputPort__ a -> m (OutputPort__ a)
+bindOutput__ pos name p =
+  if portPresent__ p.outputId__ then do
+    k <- liftModule (primPortOutput pos name)
+    return (outputWithId__ p.portGet__ k)
+  else return p
+
+inputSink__ :: InputPort__ a -> PortSink__ a
+inputSink__ p = p.inputId__
+
+outputSink__ :: OutputPort__ a -> PortSink__ a
+outputSink__ p = p.outputId__
+
+-- Operations on a group are elaborated once its nominal type and all
+-- Vector lengths are known. A reference always carries the original id.
+-- PortLayout.GroupOp lists the same operations in the same order.
+data PortGroupOp__ = PortAllocate__ | PortFinish__ | PortRegister__ | PortExpose__ | PortAbsent__
+
+-- The side that owns an end of a connection, when the front end knows it.
+-- NativePorts.PortSide lists the same sides in the same order.
+data PortSide__ = PortUnknownSide__ | PortLocalSide__ | PortInstanceSide__
+
+primitive primPortGroup :: Position__ -> String -> PortGroupOp__ -> a -> Module a
+primitive primPortConnect :: Position__ -> String -> String -> Bit 1 ->
+    PortSide__ -> PortSide__ -> a -> b -> Module ()
+primitive primPortLegacy :: Position__ -> String -> Bit 1 -> a -> Module ()
+
+newGroup__ :: (IsModule m c) => Position__ -> String -> m a
+newGroup__ pos name = liftModule (primPortGroup pos name PortAllocate__ (primBuildUndefined pos iuDontCare))
+
+absentGroup__ :: (IsModule m c) => Position__ -> String -> m a
+absentGroup__ pos name = liftModule (primPortGroup pos name PortAbsent__ (primBuildUndefined pos iuDontCare))
+
+finishGroup__ :: (IsModule m c) => Position__ -> String -> a -> m a
+finishGroup__ pos name p = liftModule (primPortGroup pos name PortFinish__ p)
+
+bindGroup__ :: (IsModule m c) => Position__ -> String -> a -> m a
+bindGroup__ pos name p = liftModule (primPortGroup pos name PortRegister__ p)
+
+exposeGroup__ :: (IsModule m c) => Position__ -> String -> a -> m ()
+exposeGroup__ pos name p = do
+    _ <- liftModule (primPortGroup pos name PortExpose__ p)
+    return ()
+
+connectGroups__ :: (IsModule m c) => Position__ -> String -> String -> Bool ->
+    PortSide__ -> PortSide__ -> a -> b -> m ()
+connectGroups__ pos l r both ls rs a b =
+    liftModule (primPortConnect pos l r (primOrd both) ls rs a b)
+
+legacyResult__ :: (IsModule m c) => Position__ -> String -> Bool -> a -> m ()
+legacyResult__ pos name forwardRoot value =
+    liftModule (primPortLegacy pos name (primOrd forwardRoot) value)
+
+primitive primPortLocalInput :: Position__ -> String -> Bit n -> Module Integer
+
+localInput__ :: (Bits a n) => Position__ -> String -> Reg (Bit n) -> Module (InputPort__ a)
+localInput__ pos name wire = do
+    k <- primPortLocalInput pos name wire._read
+    return (inputWithId__ wire._write k)
+
+-- The same sink as a declared output, read like an output of the module.
+localOutput__ :: (Bits a n) => Position__ -> String -> Module (OutputPort__ a)
+localOutput__ pos name = do
+    s :: PortSink__ a <- newPortSink__ pos name
+    return (outputWithId__ (primPortRead pos s.portId__) s.portId__)
+
+inputEndpoint__ :: (Bits a n) => Position__ -> InputPort__ a -> (PortSink__ a, Bit n)
+inputEndpoint__ pos p = (p.inputId__, primPortRead pos p.inputId__.portId__)
+
+outputEndpoint__ :: (Bits a n) => Position__ -> OutputPort__ a -> (PortSink__ a, Bit n)
+outputEndpoint__ _ p = (p.outputId__, p.portGet__)
+
+primitive primPortConnectLeaf :: Position__ -> String -> String -> Bit 1 ->
+    PortSink__ a -> Bit n -> PortSink__ a -> Bit n -> Module ()
+connectLeaf__ :: Position__ -> String -> String -> Bool ->
+    (PortSink__ a, Bit n) -> (PortSink__ a, Bit n) -> Module ()
+connectLeaf__ pos l r both (a,x) (b,y) =
+    if portPresent__ a && portPresent__ b then primPortConnectLeaf pos l r (primOrd both) a x b y
+    else if portPresent__ a then primPortAbsent pos r
+    else if portPresent__ b then primPortAbsent pos l
+    else return ()
+
+exposeInput__ :: (IsModule m c) => InputPort__ a -> m ()
+exposeInput__ p = if portPresent__ p.inputId__ then liftModule (primPortExpose p.inputId__.portId__)
+                  else return ()
+
+exposeOutput__ :: (IsModule m c) => OutputPort__ a -> m ()
+exposeOutput__ p = if portPresent__ p.outputId__ then liftModule (primPortExpose p.outputId__.portId__)
+                   else return ()
+
+readInput__ :: (Bits a n) => Position__ -> InputPort__ a -> a
+readInput__ pos p = if portPresent__ p.inputId__ then unpack (primPortRead pos p.inputId__.portId__)
+                    else primPortAbsentUse pos ""
+
+readOutput__ :: (Bits a n) => Position__ -> OutputPort__ a -> a
+readOutput__ pos p = if portPresent__ p.outputId__
+                     then primPortWatch p.outputId__.portId__ (unpack p.portGet__)
+                     else primPortAbsentUse pos ""
+
+-- An output of this module, completed with its final drivers.
+sinkValue__ :: (Bits a n) => Position__ -> PortSink__ a -> a
+sinkValue__ pos p = if portPresent__ p then unpack (primPortRead pos p.portId__)
+                    else primPortAbsentUse pos ""
+
+primitive primPortNew :: Position__ -> String -> Bit n -> Module Integer
+primitive primPortDrive :: Position__ -> String -> PortSink__ a -> Bit n -> (Bit n -> Bit n) -> Module ()
+primitive primPortFinish :: Integer -> Module (Bit n)
+primitive primPortGuard :: Position__ -> Bit 1 -> Module ()
+
+newPortSink__ :: (IsModule m c, Bits a n) => Position__ -> String -> m (PortSink__ a)
+newPortSink__ pos name = do
+    k <- liftModule (primPortNew pos name (0 :: Bit n))
+    return (PortSink__ { portId__ = k })
+
+-- Reading the previous value to update a slice is not a source read.
+portDrive__ :: (IsModule m c, Bits a n) =>
+    Position__ -> String -> PortSink__ a -> (Bool -> a -> Bit n) -> (a -> a) -> m ()
+portDrive__ pos what p extent update =
+    let active = extent True _
+        drive old = let bits = pack (update (unpack old))
+                    in if areStaticBits active then bits else bits & active
+    in if portPresent__ p then liftModule (primPortDrive pos what p (extent False _) drive)
+       else primPortAbsentUse pos what
+
+-- A group finishes each output leaf that exists.
+finishOutput__ :: (IsModule m c, Bits a n) => OutputPort__ a -> m (OutputPort__ a)
+finishOutput__ p = if portPresent__ p.outputId__ then portFinish__ p.outputId__ else return p
+
+portFinish__ :: (IsModule m c, Bits a n) => PortSink__ a -> m (OutputPort__ a)
+portFinish__ p = do
+    x <- liftModule (primPortFinish p.portId__)
+    return (outputWithId__ x (-1))
+
+portGuard__ :: (IsModule m c) => Position__ -> Bool -> m ()
+portGuard__ pos cond = liftModule (primPortGuard pos (primOrd cond))
+
+-- The argument only fixes the type. Neither a zero encoding nor an
+-- all-ones encoding has to be a valid inhabitant of the payload type.
+portFullMask__ :: (Bits a n) => a -> Bit n
+portFullMask__ _ = constantWithAllBitsSet
+
+-- Supply the packed field update to the elaborator. It verifies which bits
+-- can be replaced independently, including for user-defined Bits instances.
+primitive primPortMask :: Position__ -> (Bit n -> Bit k -> Bit n) -> Bit k -> Bit n
+portFieldMask__ :: (Bits a n, Bits b k) => Position__ -> a ->
+    (a -> b) -> (a -> b -> a) -> (b -> Bit k) -> Bit n
+portFieldMask__ pos x get put rest =
+    primPortMask pos (\raw v -> pack (put (unpack raw) (unpack v))) (rest (get x))
+
+primitive primPortSliceMask :: Position__ -> Bit dx -> Bit dx -> Bit n
+portBitMask__ :: (PrimIndex ix dx) => Position__ -> Bool -> Bit n -> ix -> ix -> Bit n
+portBitMask__ pos writing _ hi lo =
+    if isStaticIndex hi && isStaticIndex lo then
+        let h = toStaticIndex hi
+            l = toStaticIndex lo
+        in if l < 0 || h < l || h >= valueOf n
+           then primError pos "Port bit range out of bounds"
+           else fromInteger (2 ** (h+1) - 2 ** l)
+    else if writing then primGenerateError 132 pos "A port drive requires static slice bounds."
+    else primPortSliceMask pos (toDynamicIndex hi) (toDynamicIndex lo)
+
+-- For a runtime index, distinguish the union used for coverage/conflicts
+-- from the selected bits used to zero all other candidates in this cycle.
+primitive primPortIndexMask :: Position__ -> a -> Bit 1 -> Bit dx -> Bit k -> Bit n
+portIndexMask__ :: (Bits a n, Bits b k, PrimIndex ix dx, PrimUpdateable a b) =>
+    Position__ -> Bool -> Bool -> a -> ix -> (b -> Bit k) -> Bit n
+portIndexMask__ pos writing active x i rest =
+    let j = toStaticIndex i
+        len = div (valueOf n) (max 1 (valueOf k))
+    in if valueOf k == 0 then 0
+       else if isStaticIndex i && (j < 0 || j >= len)
+       then if writing then primError pos "Port index out of bounds" else 0
+       else primPortIndexMask pos x (primOrd active) (toDynamicIndex i) (rest _)
+
 --- PrimUnit
 
 struct PrimUnit = { }
@@ -4678,6 +4983,26 @@ instance WrapField name Reset Reset where
   toWrapField _ _ _ _ = id
   fromWrapField _ = id
   saveFieldPortTypes _ _ _ _ _ _ = return ()
+
+-- Only the synthesis adapter uses the existing backend calling convention.
+-- Keep the entire data port under its declared name, including struct data.
+instance (Bits a n, NonEmptyBits n pb) =>
+         WrapField name (InputPort__ a) (pb -> ActionValue_ ()) where
+  toWrapField _ _ _ name p =
+    primMethod (Cons (if valueOf n == 0 then Nil else Cons name Nil) Nil) Nil
+      (\ x -> toAction_ (p.portPut__ (fromNonEmptyBits x)))
+  fromWrapField _ f = inputPort__ (\ x -> fromAction_ (f (toNonEmptyBits x)))
+  saveFieldPortTypes _ _ modName _ _ name =
+    primSavePortType modName name (typeOf (_ :: a))
+
+instance (Bits a n, NonEmptyBits n pb) =>
+         WrapField name (OutputPort__ a) pb where
+  toWrapField _ _ _ name p =
+    primMethod Nil (if valueOf n == 0 then Nil else Cons name Nil)
+      (toNonEmptyBits p.portGet__)
+  fromWrapField _ v = outputWithId__ (fromNonEmptyBits v) (-1)
+  saveFieldPortTypes _ _ modName _ _ name =
+    primSavePortType modName name (typeOf (_ :: a))
 
 instance (Bits a n) => WrapField name (Inout a) (Inout_ n) where
   toWrapField _ _ _ _ = primInoutCast0

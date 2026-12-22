@@ -1,8 +1,9 @@
 {-# LANGUAGE PatternGuards #-}
-module TCheck(tiExpr, tiExpl) where
+module TCheck(tiExpr, tiExpl, tiForType) where
 
 import Data.List
 import Control.Monad(when, unless)
+import Data.Maybe(isJust, isNothing)
 import qualified Data.Map as M
 import qualified Data.Set as S
 import qualified GraphWrapper as GW
@@ -22,7 +23,7 @@ import Id
 import FStringCompat
 import PreStrings(fsEmpty)
 import PreIds
-import Position(Position(..), noPosition)
+import Position(Position(..), noPosition, getPositionFile)
 import Error(internalError, ErrMsg(..))
 import ContextErrors
 import Type
@@ -32,6 +33,13 @@ import qualified Pred(name)
 import Scheme
 import SolvedBinds
 import Assump
+import NativePorts (PortKind(..), sideOfCon, requiredRelation, nativeDirection, portCall, portId,
+                    drivePort, portSink)
+import PortPaths (PortStep(..), splitPortPath)
+import PortTypes (legacyMethod, legacyProvider, needsPortCheck, legacyCheck,
+                  interfaceFields, isAuto, nativeConstructor, groupEquations, portReceiver,
+                  PortNode(..), portNode,
+                  holdsNativeInterface)
 import TIMonad
 import TCPat
 import TCMisc
@@ -88,7 +96,7 @@ int32 = TAp tInt t32
 -}
 
 
-data ImplReadTag = NoRead | ImplRead (Maybe Id)
+data ImplReadTag = NoRead | ImplRead (Maybe Id) | EmptyCall
 
 -- tiExpr: type-infer an expression
 --   first argument (as):    type environment (a.k.a., assumptions)
@@ -170,7 +178,7 @@ tiExpr type_env expected_type expr@(Cletseq defs body) = do
     (provisos_from_body, rewritten_body)
         <- tiExpr (type_env_from_defs ++ type_env) expected_type body
     return (provisos_from_defs ++ provisos_from_body,
-            Cletseq rewritten_defs rewritten_body)
+            checkedLetSeq rewritten_defs rewritten_body)
 
 tiExpr as td expr@(Cletrec ds e) = do
     (ps, as', ds') <- tiDefls as ds
@@ -314,6 +322,12 @@ tiExpr as td exp@(CStructUpd e ies@((i,_):_)) = do
     -- XXX should use all fields to disambiguate
     (_, ti, _) <- findFields td' i
     sy <- getSymTab
+    -- An updated port field is a drive written with '='.
+    case [f | (f,_) <- ies, Just fi <- [findFieldInfo sy ti f],
+              (_ :>: Forall _ (_ :=> ft)) <- [fi_assump fi],
+              Just _ <- [nativeDirection (snd (getArrows ft))]] of
+      f:_ -> err (getPosition f, ENativePortDrive "Ports are driven with 'assign', not '='.")
+      [] -> return ()
     case findType sy ti of
      Just (TypeInfo _ _ _ (TIstruct sst qfs) _) | isUpdateable sst -> do
         --posCheck "C" e
@@ -388,6 +402,94 @@ tiExpr as td exp@(CVar i) =
     -- it is ok to add register read to the variable
     tiVar (ImplRead Nothing) as td exp
 
+tiExpr as td (CApply f@(CVar proxy) [p@(CHasType _ (CQType _ (TAp _ ifct))),e])
+    | proxy == portId noPosition "withIfcType" = do
+    -- ParseOp can see package declarations, but not the lexical bindings
+    -- which take precedence over them at this call site (see findAssump).
+    let callee (CApply (CVar w) [_,_,_,x]) | w == idChangeSpecialWires noPosition = callee x
+        callee (CApply x _) = callee x
+        callee (CVar i) = Just i
+        callee _ = Nothing
+    st <- getSymTab
+    case callee e of
+      Just i | any (\(j :>: _) -> i == j) as ->
+        err (getPosition i, ENativePortType
+             (pfpString i ++ " is a local binding. Type arguments require a native module declaration."))
+      Just i | not (nativeConstructor st ifct i) ->
+        err (getPosition i, ENativePortType
+             (pfpString i ++ " does not name the native module that declares this interface."))
+      _ -> return ()
+    bvs <- getBoundTVs
+    case tv ifct \\ bvs of
+      v:_ -> err (getPosition v, ENativePortType
+                  (pfpString v ++ " is not a bound type parameter. Use a type-level argument in '#(...)'."))
+      [] -> return ()
+    tiExpr as td (CApply (CApply f [p]) [e])
+
+-- 'assign lhs = rhs': follow the left side through the receiver types to
+-- the first port field. The remaining selections apply to its data. A
+-- left side without a port field is a one-way group connection.
+tiExpr as td exp@(CApply (CVar op) [pos,lpath,rpath,ls,rs,lhs,rhs])
+    | op == portId noPosition "assign" = do
+    let p = getPosition op
+        (base,steps) = splitPortPath lhs
+        receiver x = do
+          v <- newTVar "assign receiver" KStar x
+          _ <- tiExpr as v (cVApply (setIdPosition (getPosition x) idAsIfc) [x])
+          s <- getSubst
+          st <- getSymTab
+          -- reduce type functions, such as the type of a conditional port
+          t <- expandFullType (apSub s v)
+          return (portReceiver st t)
+        target _ [] = return Nothing
+        target x (Field f : xs) = do
+          ty <- receiver x
+          st <- getSymTab
+          case leftCon ty of
+            Just cls | not (isUnqualId cls)
+                     , Just fi <- findFieldInfo st cls (setIdQual f (getIdQual cls))
+                     , (_ :>: Forall _ (_ :=> ft)) <- fi_assump fi
+                     , Just k <- nativeDirection (snd (getArrows ft)) ->
+                         return (Just (k, CSelect x f, xs))
+            _ -> target (CSelect x f) xs
+        target x (Index ip i : xs) = target (CSub ip x i) xs
+        target x (Slice hi lo : xs) = target (CSub2 x hi lo) xs
+    found <- target base steps
+    case found of
+      Just (k,port,rest) -> tiExpr as td (drivePort p (portSink p k port) rest lhs rhs)
+      Nothing -> do
+        ty <- receiver lhs
+        st <- getSymTab
+        let group t = case portNode st t of
+              VectorNode _ x -> group (portReceiver st x)
+              InterfaceNode {} -> True
+              _ -> isNothing (leftCon t)    -- not known yet, checked as a group
+        unless (group ty) $ err (getPosition lhs, ENativePortDrive
+          "'assign' drives an output of this module or an input of an instance. Use '=' to update a variable.")
+        tiExpr as td (CApply (CVar (portId p "connectGroups"))
+                        [pos,lpath,rpath,CCon idFalse [],ls,rs,lhs,rhs])
+
+-- Infer from both operands before instance arguments are checked. Do
+-- not require the two operands to have the same nominal constructor:
+-- sibling instances, for example, connect opposite interface types.
+tiExpr as td exp@(CApply f@(CVar op) [pos,l,r,both,ls,rs,x,y])
+    | op == portId noPosition "connectGroups" = do
+    a <- newTVar "left port group" KStar x
+    b <- newTVar "right port group" KStar y
+    (ps,op') <- tiExpr as (a `fn` b `fn` td) (CApply f [pos,l,r,both,ls,rs])
+    (qs,x') <- tiExpr as a x
+    (rs',y') <- tiExpr as b y
+    st <- getSymTab
+    s <- getSubst
+    bound <- getBoundTVs
+    let relation = case (sideOfCon ls, sideOfCon rs) of
+          (Just u, Just v) -> requiredRelation u v
+          _ -> Nothing
+        eqs = groupEquations st relation (apSub s a) (apSub s b)
+    extra <- concatMapM (uncurry (unify exp)) [eq | eq <- eqs, not (null (tv eq \\ bound))]
+    preds <- updateContexts (getPosition op) (ps ++ qs ++ rs' ++ extra)
+    return (preds, cApply 3 op' [x',y'])
+
 tiExpr as td (CApply (CVar f) [exp]) | f `qualEq` idAsIfc =
     case (exp) of
         var@(CVar i) -> tiVar NoRead as td var
@@ -414,6 +516,7 @@ tiExpr as td exp@(CApply f@(CVar vo) [e@(CHasType _ t)]) | vo == idStringOf = do
         [] -> tiApply as td exp f e
         v : _ -> err (getPosition exp, EStringOf (pfpString v))
 
+tiExpr as td (CApply (CSelect e i) []) = tiSelect EmptyCall as td e i id
 tiExpr as td (CApply e []) = tiExpr as td e
 tiExpr as td exp@(CApply f [e]) = tiApply as td exp f e
 tiExpr as td (CApply e es) = tiExpr as td (foldl ap e es)
@@ -1042,7 +1145,11 @@ tiExpr as td e0@(Cwrite write_pos lhs rhs) = do
                           Nothing -> wid
                           Just i -> setIdQual wid (getIdQual i)
 
-        ifc_error t = err (write_pos, EAssignNotReg (pfpString t))
+        ifc_error t
+          | Just _ <- nativeDirection t, classicAt write_pos = err (write_pos, ENativeClassic (pfpString t))
+          | Just _ <- nativeDirection t =
+              err (write_pos, ENativePortDrive "Ports are driven with 'assign', not '<='.")
+          | otherwise = err (write_pos, EAssignNotReg (pfpString t))
         -- x[i] <= v
         rebuild e_sel@(CSub pos select_lhs i) pre_ifc_cont ifc_cont pure_expr =
           rebuild
@@ -1747,7 +1854,30 @@ tiApply as td exp f e = do
     ret_ps' <- updateContexts (getPosition f) ret_ps
 
     --trace ("CApply " ++ ppReadable (exp,te,td)) $ return ()
-    return ( ret_ps', cApply 3 f' [e'] )
+    let applied = cApply 3 f' [e']
+    checkMethodCall applied td
+    return (ret_ps', applied)
+
+-- A method with its own type parameters has a type application *after*
+-- the receiver. Its result can be fixed by the expected type or by a
+-- later argument. Check both cases before an unused call is discarded.
+checkMethodCall :: CExpr -> Type -> TI ()
+checkMethodCall e t
+  | CTApply (CApply selector [_]) _ <- fun
+  , CSelectT cls i <- stripTypes selector = do
+      st <- getSymTab
+      case findType st cls of
+        Just (TypeInfo _ _ _ (TIstruct (SInterface _) _) _) -> do
+          s <- getSubst
+          case legacyMethod st i (snd (getArrows (apSub s t))) of
+            Left msg -> err (getPosition i, ENativePortType msg)
+            Right () -> return ()
+        _ -> return ()
+  | otherwise = return ()
+  where
+    fun = case e of CApply f _ -> f; f -> f
+    stripTypes (CTApply f _) = f
+    stripTypes f = f
 
 -- apply register read method to a variable, if the type allows
 -- The first argument is whether there is a surrounding selection already
@@ -1823,15 +1953,31 @@ noDesugar td base_expr orig_expr = do
 
 tryReadDesugar :: TI (Type, [VPred], CExpr) -> ImplReadTag -> CheckT CExpr
 tryReadDesugar base_expr NoRead _ td orig_expr = noDesugar td base_expr orig_expr
-tryReadDesugar base_expr (ImplRead msel) as td orig_expr = do
+tryReadDesugar base_expr readTag as td orig_expr = do
    (t, ps, e) <- base_expr
    let def_res = noDesugar td base_expr orig_expr
 
    r <- getSymTab
    s <- getSubst
 
-   case (isReadType r (apSub s t), isReadType r (apSub s td)) of
-     (Just ti, Nothing) -> do
+   let pos = getPosition orig_expr
+       raw = cVApply (setIdPosition pos idAsIfc) [orig_expr]
+       -- Ports have no public methods. Suppress this implicit read only
+       -- for the compiler's explicit reference to the port (asIfc).
+       direction = nativeDirection (apSub s t)
+       msel = case readTag of ImplRead sel -> sel; _ -> Nothing
+       called = case readTag of
+                  EmptyCall -> True
+                  _ -> not (null (fst (getArrows (apSub s td))))
+   case (direction, isReadType r (apSub s t), isReadType r (apSub s td)) of
+     (Just k,_,_) | CSelect _ f <- orig_expr, not (isInternal f),
+                    nativeDirection (apSub s td) == Nothing -> do
+         when called $ err (pos, ENativePortType (pfpString orig_expr ++
+             " is a data port. Read it without parentheses" ++
+             (if k == PortIn then " or use 'assign' to drive it." else ".")))
+         tiExpr as td $ if k == PortIn then portCall pos "readInput" [posLiteral pos,raw]
+                        else portCall pos "readOutput" [posLiteral pos,raw]
+     (_, Just ti, Nothing) -> do
        let unqual_id_read = id_read (getPosition e)
        -- qualify by the package of the type constructor
        -- so that the desugaring works even if the _read field is not in scope
@@ -1964,8 +2110,27 @@ tiStmts' chke mon mt type_env expected_type (CSletseq defs : rest_stmts) = do
             <- tiStmts' chke mon mt (type_env_from_defs ++ type_env)
                         expected_type rest_stmts
         return (provisos_from_defs ++ provisos_from_stmts,
-                Cletseq rewritten_defs rewritten_stmts)
+                checkedLetSeq rewritten_defs rewritten_stmts)
 tiStmts' _ _ _ _ _ stmt = internalError ("TCheck.tiStmts': " ++ show stmt)
+
+-- A pure alias of a module receives an IsModule dictionary when used.
+-- An unused alias has no such use to fix the two higher-kinded variables.
+-- Discard only these dead values after type checking. Never discard a
+-- monadic bind, its effects, or a separate port observation.
+checkedLetSeq :: [CDefl] -> CExpr -> CExpr
+checkedLetSeq ds body = wrap (foldr keep [] ds)
+  where
+    wrap [] = body
+    wrap xs = Cletseq xs body
+    keep (CLValueSign (CDefT i [] (CQType [] t) _) []) rest
+      | any ((== Just idIsModule) . leftCon) (fst (getArrows t))
+      , i `notElem` fvSetToFreeVars (getFVE (wrap rest)) = rest
+    keep d rest = d : rest
+
+-- Whether the code at this position is Classic. One run of -u compiles both
+-- BSV and Classic packages, so the global syntax mode cannot tell.
+classicAt :: Position -> Bool
+classicAt pos = ".bs" `isSuffixOf` getPositionFile pos
 
 tiStmtsExpr :: TiStmts -> Type -> Maybe Type -> [Assump] -> Type -> Type ->
                Maybe CExpr -> CExpr -> [CStmt] -> TI ([VPred], CExpr)
@@ -1998,6 +2163,14 @@ tiStmtBind chke mon mt as td i maybeName pprops e ss ty = do
                                      in (cApply 18 (CVar (idSetStateNameAt pos)) [nameExpr'', e0])
         (ps, e') <- tiExpr as te e1
         (qs, ss') <- tiStmts' chke mon mt as' td ss
+        -- Classic has no syntax for native modules: no declarations, no
+        -- port drives. A Classic package cannot instantiate them either.
+        -- The later statements have fixed the type of the bound value.
+        when (classicAt (getPosition e)) $ do
+            t <- apSubTI ty >>= expandFullType
+            sy <- getSymTab
+            when (holdsNativeInterface sy t) $ err (getPosition e, ENativeClassic (pfpString t))
+        unless (isInternal i) $ recordNativeBinding i ty
         let tl = ty `fn` td
         -- traceM ("tl: " ++ ppReadable tl)
         (rs, f) <- tiVar NoRead as (te `fn` tl `fn` td) (CVar (idBind (getPosition e)))
@@ -2088,7 +2261,9 @@ tiSelect readTag as td e i f = do
            qs'             <- concatMapM (mkVPred (getPosition e)) qs
            let (tts, fts)  = splitAt n ts
            let base_expr = return (td0, eq_ps++ps++qs', iAPs (CApply (cTApply (CSelectT ti i') tts) [e']) fts qs')
-           tryReadDesugar base_expr readTag as td (CSelect e i)
+           selected <- tryReadDesugar base_expr readTag as td (CSelect e i)
+           unless (null fts) $ checkMethodCall (snd selected) td0
+           return selected
       _ -> internalError ("tiSelect non-function field type: " ++ ppReadable (te, i, t))
 
 -----------------------------------------------------------------------------
@@ -2250,7 +2425,7 @@ tiExpl as expl@(i, cqt, alts, me) =
 
 
 tiExpl_1 :: [Assump] -> Expl -> TI ([VPred], CDefl)
-tiExpl_1 as (i, cqt, alts, me) = do
+tiExpl_1 as (i, cqt, originalAlts, me) = do
 {-
     --trace ("tiExpl " ++ ppReadable i) $ return ()
     sc           <- mkScheme cqt
@@ -2261,6 +2436,22 @@ tiExpl_1 as (i, cqt, alts, me) = do
     -- internal data structure for a qualified type.  This does
     -- some kind checking, etc.
     qt@(qs :=> t) <- mkQualType cqt
+
+    -- Signed module definitions reach this point at every nesting depth,
+    -- including generic providers in packages with no native declarations.
+    -- A generated root already has its individual subinterfaces checked.
+    alts <- case (originalAlts, snd (getArrows t)) of
+      ([CClause args guards (Cmodule pos ss)], TAp _ rt) -> do
+        st <- getSymTab
+        case interfaceFields st (expandSyn rt) of
+          Just (_,attrs,_) | isAuto attrs -> return originalAlts
+          _ -> case legacyProvider st True rt of
+            Left msg -> err (pos, ENativePortType (getIdBaseString i ++ ": " ++ msg))
+            Right () | needsPortCheck st rt ->
+                let probe = CMStmt (CSExpr Nothing (legacyCheck True i rt))
+                in return [CClause args guards (Cmodule pos (probe:ss))]
+            _ -> return originalAlts
+      _ -> return originalAlts
 
     -- We're going to generalize this type over the type variables,
     -- so figure out which ones are bound.
@@ -2646,6 +2837,27 @@ tiExpl''' as0 i sc alts me (oqt@(oqs :=> ot), vts) = do
     -- "mps" (if this is in an interface).
     let rds = mps ++ ds
 
+    -- A native module may need provisos that its generated type does not
+    -- state, e.g. those of a generic child. A nested binding passes them up
+    -- unless they involve its own type variables; the module records them,
+    -- and the driver adds them to its type and checks the package again.
+    -- A variable only in such a proviso (the result of TIf__, the width in
+    -- Bits) is fixed by a functional dependency.
+    target <- inferTarget
+    outer <- getOuterBoundTVs
+    let top = maybe False (\m -> getIdBaseString m == getIdBaseString i) target
+        own = tv t' \\ fvs
+        -- Only a proviso on the module's own type parameters can be added.
+        module_vars = connectedVars outer rs
+        onModule p = any (`elem` module_vars) (tv p)
+        movable p = isJust target && onModule p && (top || null (tv p `intersect` own))
+        rs_up = filter movable rs
+        rs_here = filter (not . movable) rs
+        rs_unamb_here = filter (not . movable) rs_unamb
+        rs_amb_here = filter (not . movable) rs_amb
+    when top $ recordInferred (nub (map (predToCPred . toPred) rs_up))
+    let rds = if top then mps ++ ds else mps ++ ds ++ rs_up
+
     -- Does the expected type scheme match the given scheme?
     if xsc /= nsc then
         -- Report an error
@@ -2656,16 +2868,16 @@ tiExpl''' as0 i sc alts me (oqt@(oqs :=> ot), vts) = do
         in  err (getPosition i, ETooGeneral (pfpString xsc') (pfpString nsc'))
      else
      -- Are any of the retained predicates unsolved?
-     if not (null rs_unamb) then
+     if not (null rs_unamb_here) then
         -- Report errors for the contexts
         -- (later calls to "niceTypes" will replace generated tyvar names)
-        let rs' = map toPredWithPositions rs
+        let rs' = map toPredWithPositions rs_here
             ds' = map toPred ds
         in  handleWeakContext (getPosition i) t' qs' ds' rs'
      else
      -- any ambiguous variables?
-     if not (null rs_amb) then
-        handleAmbiguousContext (getPosition i) amb_vars rs_amb
+     if not (null rs_amb_here) then
+        handleAmbiguousContext (getPosition i) amb_vars rs_amb_here
      else
      -- Were any contexts without variables left unsatisfied?
      if not (null uds) then
@@ -2824,6 +3036,13 @@ tiImpl type_env type_var (_, (clauses, quals)) = do
                 (rewritten_clauses, rewritten_quals))
 
 -- typecheck a set of possibly interdependent definitions
+-- The variables connected to the given ones through the provisos, e.g.
+-- the result of TIf__ on a module's type parameter and its Bits width.
+connectedVars :: [TyVar] -> [VPred] -> [TyVar]
+connectedVars vs ps =
+    let more = [v | p <- ps, let ws = tv p, any (`elem` vs) ws, v <- ws, v `notElem` vs]
+    in if null more then vs else connectedVars (vs ++ nub more) ps
+
 tiImpls :: Bool -> Infer2 [Impl] [Assump] [CDefl]
 tiImpls recursive as [] = return ([], [], [])
 tiImpls recursive as ibs = do
@@ -2922,9 +3141,19 @@ tiImpls recursive as ibs = do
         <- -- this will be a no-op if there are no ambiguous vars
            defaultClasses (fs `union` lvs) [] rs
 
-    when (not (null amb_vars)) $
+    -- In a native module being checked, such a proviso (e.g. TIf__ of a
+    -- generic child) is deferred to the module's own type (see tiExpl).
+    target <- inferTarget
+    outer <- getOuterBoundTVs
+    let ambiguous p = any (`elem` amb_vars) (tv p)
+        module_vars = connectedVars outer rs2
+        (amb_defer, rs2_keep)
+          | isJust target = partition (\p -> ambiguous p && any (`elem` module_vars) (tv p)) rs2
+          | otherwise = ([], rs2)
+        ds_all = ds ++ amb_defer
+    when (any ambiguous rs2_keep) $
         let pos = getPosition (fst (headOrErr "tiImpls: pos" ibs))
-        in  handleAmbiguousContext pos amb_vars rs2
+        in  handleAmbiguousContext pos amb_vars rs2_keep
 
     -- update the info we computed above
     s <- getSubst
@@ -2933,7 +3162,7 @@ tiImpls recursive as ibs = do
         fs_final = tv (apSub s as) `union` bvs
         vss_final = map tv ts_final
         lvs_final = foldr1 union vss_final
-        rs_final = rs2
+        rs_final = rs2_keep
 
     -- End: find unresolvable variables
 
@@ -2978,7 +3207,7 @@ tiImpls recursive as ibs = do
         in
             -- return the deferred predicates, the assumptions for the
             -- ids bound here, and the typed defs
-            return (ds, res_as, defs)
+            return (ds_all, res_as, defs)
      else do
         -- Else, we need to handle the proviso dictionaries and dict bindings.
 {-
@@ -3061,7 +3290,7 @@ tiImpls recursive as ibs = do
                           (CDefT i vts_bound_here (CQType [] (qualToType nqt))
                                [body]) me')
         defs <- sequence $ zipWith3 mkExpl (map fst ibs) ts_final altss_final
-        return (ds, res_as, defs)
+        return (ds_all, res_as, defs)
 
 -----------------------------------------------------------------------------
 

@@ -12,7 +12,7 @@
 --  * if c 0 e  --> {n-bits}c & e
 --  * flatten & (in asyntax)?
 --  * check for name conflict in the generated IEFace
-module IExpand(iExpand) where
+module IExpand(iExpand, iExpandWith) where
 
 #if defined(__GLASGOW_HASKELL__) && (__GLASGOW_HASKELL__ >= 804)
 import Prelude hiding ((<>))
@@ -23,7 +23,7 @@ import Data.Maybe
 import Data.Foldable(foldrM)
 import Numeric(showIntAtBase)
 import Data.Char(intToDigit, ord, chr)
-import Control.Monad(when, foldM, zipWithM, mapAndUnzipM)
+import Control.Monad(when, unless, foldM, zipWithM, mapAndUnzipM, filterM)
 import Control.Monad.Fix(mfix)
 --import Control.Monad.Fix
 import Control.Monad.State(State, evalState, liftIO, get, put)
@@ -72,6 +72,7 @@ import ISyntaxSubst(eSubst, eSubstBatch, tSubstBatch)
 import IConv(iConvT, iConvExpr)
 import ISyntaxUtil
 import IExpandUtils
+import qualified IExpandParams as Params
 import Wires
 import IWireSet
 import qualified IfcBetterInfo as BetterInfo
@@ -81,6 +82,13 @@ import ITransform(iTransExpr)
 import IOUtil(progArgs)
 import ISyntaxXRef(mapIExprPosition)
 import IStateLoc
+import NativePorts (decodeSide, PortSide(..))
+import qualified PortLayout as Group
+import qualified PortBoundary as PB
+import GenWrapUtils (ifcIdRename)
+import PortTypes (legacyMethod)
+import qualified IExpandPorts as Ports
+import IExpandFinal (resolvePortFinals)
 
 -----------------------------------------------------------------------------
 -- Trace Flags
@@ -244,22 +252,27 @@ iExpand :: ErrorHandle -> Flags ->
            IATFCache ->
            Bool -> [PProp] -> HDef ->
            IO (IModule HeapData)
-iExpand errh flags symt alldefs atf_cache is_noinlined_func pps def@(IDef mi _ _ _) = do
+iExpand = iExpandWith (NativeService M.empty Nothing [] Nothing Nothing (\_ _ -> return ()) (return . WrappedModule . nrBody)) Nothing
+
+iExpandWith :: NativeService -> Maybe PB.Boundary -> ErrorHandle -> Flags ->
+               SymTab -> M.Map Id HExpr -> IATFCache ->
+               Bool -> [PProp] -> HDef -> IO (IModule HeapData)
+iExpandWith service boundary errh flags symt alldefs atf_cache is_noinlined_func pps def@(IDef mi _ _ _) = do
   -- unbuffer output if we're tracing
   when (doAnyTrace || showElabProgress flags) $
       do hSetBuffering stdout LineBuffering
          hSetBuffering stderr LineBuffering
   -- execute the static elaboration
   -- go is of type GOutput X, where X is the large tuple output of iExpandModuleDef
-  go <- runG errh flags symt alldefs atf_cache mi is_noinlined_func pps $
-            iExpandModuleDef def
+  go <- runG service errh flags symt alldefs atf_cache mi is_noinlined_func pps $
+            iExpandModuleDef boundary def
   -- trace the steps and heap size
   when doTraceSteps $ putStrLn ("expansion steps: " ++ (show (go_steps go)))
   when doTraceHeapSize $ putStrLn ("heap size: " ++ (show (go_hp go)))
 
-  let (iks, args, varginfo, ifc) = goutput go
-  let rules = go_rules go
-  let insts = go_state_vars go
+  let (iks, args, varginfo, ifc0) = goutput go
+  (insts, rules, ifc) <- resolvePortFinals errh (go_native_ports go)
+                           (go_state_vars go, go_rules go, ifc0)
   let vclockinfo = go_vclockinfo go
   let vresetinfo = go_vresetinfo go
 
@@ -643,9 +656,9 @@ eqPtrs heap ptrs =
 
 -- convert top level module definition for which code is being generated
 iExpandModuleDef ::
-    HDef ->
+    Maybe PB.Boundary -> HDef ->
     G ([(Id, IKind)], [IAbstractInput], [VArgInfo], [IEFace HeapData])
-iExpandModuleDef (IDef i t e _) = do
+iExpandModuleDef boundary (IDef i t e _) = do
     -- this was to allow code-gen of modules with numeric parameters,
     -- but we don't support that, so set the list of such params to null
     let iks = []
@@ -658,7 +671,7 @@ iExpandModuleDef (IDef i t e _) = do
 
     -- create the initial scope for scheduling attributes
     -- (putting the top-level method names into scope)
-    pushTopModuleSchedNameScope t
+    pushTopModuleSchedNameScope boundary t
     fmod <- isNoInlinedFunc
     pps <- getPragmas
 
@@ -690,18 +703,39 @@ iExpandModuleDef (IDef i t e _) = do
            return ((topClk, topRstn), clockargs ++ resetargs, vclkargs ++ vrstargs)
     -- iExpandModuleLam elaborates the actual module
     (args, vargs, (P p_ifc ifc)) <- iExpandModuleLam i clkRst e
+    -- A forwarded input belongs to the outside world. Mark it before
+    -- the missing-driver pass, even when the user never reads the field.
+    let ifct = iGetModIfcType t
+    present <- traverse (presentPins ifct ifc) boundary
+    case present of
+        Nothing -> return ()
+        Just b -> do
+            P cond action <- evalCExpr PortLayout (PB.expose b)
+                               (ifct `itFun` portModule itPrimUnit) [E ifc]
+            _ <- iExpandModule False clkRst [] cond action
+            savePinTypes Nothing b
+    finishInstancePorts
 
     showTopProgress "Elaborating interface"
     pushIfcSchedNameScope
-
-    ifc' <- addPredG p_ifc (do (_, ifc_uh) <- evalUH ifc; return ifc_uh)
-
-    -- iExpandIface:
-    --   turns a struct of ILams into IEFace: evaluates method bodies and takes
-    --   the methods out of the interface struct
-    ifcs <- iExpandIface mod_id clkRst ifc'
+    ifcs <- case present of
+        Nothing -> do
+            ifc' <- addPredG p_ifc (snd <$> evalUH ifc)
+            iExpandIface mod_id clkRst ifc'
+        Just b -> do
+            makeDomainToBoundaryIdsMap
+            flags <- getFlags
+            st <- getSymTab
+            let expand pin = do
+                    let f = PB.pinName pin
+                        ty = iConvT flags st (PB.pinMethod pin)
+                    expandPackedField mod_id p_ifc clkRst f (BetterInfo.noMethodInfo f) $
+                        evalCExpr PortLayout (PB.project pin) (ifct `itFun` ty) [E ifc]
+            concat <$> mapM expand (PB.pins b)
 
     popIfcSchedNameScope
+    warnUnreadOutputs
+    normalizePendingPorts
 
     let args'  = args  ++ default_args
     let vargs' = vargs ++ default_vargs
@@ -1089,10 +1123,17 @@ iExpandField modId implicitCond clkRst (i, bi, e, t) | isitInout_ t = do
 iExpandField modId implicitCond clkRst (i, bi, e, t) | isRdyId i =
   return []
 
-iExpandField modId implicitCond clkRst (i, bi, e, t) = do
+iExpandField modId implicitCond clkRst (i, bi, e, t) =
+   expandPackedField modId implicitCond clkRst i bi (snd <$> evalUH e)
+
+-- The native adapter already returns ICMethod in weak head normal form.
+-- Evaluate the projection only once, inside the method diagnostic scope.
+expandPackedField :: Id -> HPred -> (HClock,HReset) -> Id -> BetterInfo.BetterInfo ->
+                     G PExpr -> G [HEFace]
+expandPackedField modId implicitCond clkRst i bi evaluate = do
    showTopProgress ("Elaborating method " ++ quote (pfpString i))
    setIfcSchedNameScopeProgress (Just (IEP_Method i False))
-   (_, P p e') <- evalUH e
+   P p e' <- evaluate
    let (ins, outs, eb) = case e' of
         ICon _ (ICMethod _ ins outs eb) -> (ins, outs, eb)
         _ -> internalError ("iExpandField: expected ICMethod: " ++ ppReadable e')
@@ -1464,26 +1505,166 @@ handlePrim isMFix (curClk, curRstn) ns p
             skip (_:es) (ITAp _ t) = skip es t
             skip _ t = internalError ("IExpand.handlePrim: skip: " ++ show t)
             mod_type = skip (name:es) (iConType x)
-        -- for error messages
-        let inst_id = stateLocToId ns
-            vargs = vArgs vmi
-        (es', port_infos) <-
-            -- if isMFix -- defer evaluation for PrimModuleFix
-            -- then return (es, [])
-            {- else -} mapAndUnzipM (iExpandSubmodArg inst_id) (zip vargs es)
         (estr, _) <- evalString name
-        let info = (vInfo x) { vName = VName estr }
-        --traceM ("new " ++ show x ++ "\n" ++ ppReadable es ++ ppReadable es')
-        when doDebug $ do es'' <- mapM unheapAll es'
-                          traceM ("handlePrim: module: args " ++ ppReadable es'')
-        e <- newState True isImport mod_type (vMethTs x) info ns es'
-        -- now that we have the clockmap, we can check the port uses
-        let v = case e of
-                    (ICon _ (ICStateVar { iVar = v })) -> v
-                    _ -> internalError ("handlePrim: ICVerilog: " ++
-                                        "newState didn't return ICStateVar")
-        mapM_ (chkModuleArgumentClkRst inst_id v) (zip3 vargs es' port_infos)
-        return (P p e)
+        let info = vmi { vName = VName estr }
+        P p <$> instantiateState isImport ns mod_type (vMethTs x) info es
+
+handlePrim isMFix wires ns p (IAps (ICon owner (ICPrim funTy PrimNativeInstance)) ts es) = do
+  (implementation,ifct,args) <- Params.prepareInstance (fmap snd . evalUH) ns owner funTy ts es
+  case implementation of
+    WrappedModule e -> iExpandModule isMFix wires ns p (foldl iAp e args)
+    NativeModule b info -> do
+      flags <- getFlags
+      st <- getSymTab
+      let fields = PB.pins b
+          types = map (iConvT flags st . PB.pinMethod) fields
+          -- The state has a monomorphic, flat backend interface. Keep
+          -- the original parameterized type for the reconstructed value.
+          flat = ifcIdRename [] (setIdBaseString owner (getVNameString (vName info)))
+          stateType = ITCon flat IKStar (TIstruct (SInterface []) (map PB.pinName fields))
+          -- Explicit clock/reset arguments precede the two optional
+          -- defaults, exactly as in iExpandModuleDef.
+          current (ClockArg _) = getCurrent itClock PrimCurrentClock
+          current (ResetArg _) = getCurrent itReset PrimCurrentReset
+          current arg = internalError ("Unexpected native argument: " ++ ppReadable arg)
+          getCurrent ty op = pExprToHExpr <$> iExpandModule isMFix wires ns pTrue (ICon owner (ICPrim ty op))
+      defaults <- mapM current (drop (length args) (vArgs info))
+      state@(ICon inst _) <- instantiateState False ns stateType (map itSplit types) info (args ++ defaults)
+      savePinTypes (Just inst) b
+      let packed j pin ty =
+              let sel = ICSel (stateType `itFun` ty) j (genericLength fields)
+              in E (iAp (ICon (PB.pinName pin) sel) state)
+          restore = foldr itFun (portModule ifct) types
+      P cond action <- evalCExpr PortLayout (PB.bindInstance b) restore (zipWith3 packed [0..] fields types)
+      iExpandModule isMFix wires ns (pConj p cond) action
+
+-- Generic ports carry a single operation until the concrete nominal
+-- types are available. Typecheck its ordered leaf operations against
+-- the same symbol table as the specialized module.
+handlePrim isMFix wires ns p (IAps (ICon _ (ICPrim _ PrimPortGroup)) [ty] [posE,nameE,modeE,x]) = do
+  pos <- evalPosition posE
+  (name,_) <- evalString nameE
+  mode <- evalConNo modeE
+  op <- maybe (internalError ("Unknown port group operation " ++ show mode)) return (Group.groupOp mode)
+  flags <- getFlags
+  st <- getSymTab
+  norm <- getTypeNormalizer
+  let t = norm ty
+  ce <- either (\msg -> errG (pos,ENativeConnect (name ++ ": " ++ msg))) return
+          (Group.groupExpr flags st op pos name (iToCT t))
+  P pred e <- evalCExpr PortLayout ce (t `itFun` portModule t) [E x]
+  result@(P guard v) <- iExpandModule isMFix wires ns (pConj p pred) e
+  let mark side = P guard <$> Ports.markEmpty portEval pos side v
+  case op of
+    Group.Allocate | Ports.emptyPortVector t -> mark LocalSide
+    Group.Register | Ports.emptyPortVector t -> mark InstanceSide
+    _ -> return result
+
+handlePrim isMFix wires ns p (IAps (ICon _ (ICPrim _ PrimPortConnect)) [ta,tb]
+                           [posE,lE,rE,bothE,lsE,rsE,x,y]) = do
+  pos <- evalPosition posE
+  (l,_) <- evalString lE
+  (r,_) <- evalString rE
+  both <- evalInteger bothE
+  flags <- getFlags
+  st <- getSymTab
+  norm <- getTypeNormalizer
+  let a = norm ta
+      b = norm tb
+      owner name t ref hint
+        | Ports.emptyPortVector t = Ports.emptySide portEval pos name ref
+        | otherwise = decodeSide <$> evalConNo hint
+  ls <- owner l a x lsE
+  rs <- owner r b y rsE
+  ce <- either (\msg -> errG (pos,ENativeConnect msg)) return
+          (Group.connectionExpr flags st pos (both /= 0) (l,ls,iToCT a) (r,rs,iToCT b))
+  P pred e <- evalCExpr PortLayout ce (a `itFun` b `itFun` portModule itPrimUnit) [E x,E y]
+  iExpandModule isMFix wires ns (pConj p pred) e
+
+handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortLegacy)) [ty] [posE,nameE,forwardE,_]) = do
+  st <- getSymTab
+  norm <- getTypeNormalizer
+  forward <- evalInteger forwardE
+  case Group.legacyProvider st (forward /= 0) (iToCT (norm ty)) of
+    Left msg -> do
+      pos <- evalPosition posE
+      (name,_) <- evalString nameE
+      errG (pos, ENativePortType (name ++ ": " ++ msg))
+    Right () -> return (P p (icUndet itPrimUnit UNotUsed))
+
+handlePrim _ (clk,_) _ p (IAps (ICon _ (ICPrim _ PrimPortLocalInput)) [ITNum n] [posE,nameE,bits]) = do
+  pos <- evalPosition posE
+  (name,_) <- evalString nameE
+  key <- newNativePort LocalInput name pos n clk bits
+  return (P p (iMkLitAt pos itInteger key))
+
+handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortConnectLeaf)) _ [posE,lE,rE,bothE,x,a,y,b]) = do
+  pos <- evalPosition posE
+  (l,_) <- evalString lE
+  (r,_) <- evalString rE
+  both <- evalInteger bothE
+  Ports.connectLeaf portEval pos (both /= 0) (l,x,a) (r,y,b)
+  return (P p (icUndet itPrimUnit UNotUsed))
+
+-- Source reads, drives and finalization are separate module operations.
+-- Evaluating an expression on demand alone cannot detect an unused read,
+-- or preserve the source order of reads in a loop.
+handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortCondition)) [] [posE,textE,cond]) = do
+  pos <- evalPosition posE
+  (text,_) <- evalString textE
+  (_, P _ v) <- evalUH cond
+  if isTrue v || isFalse v then return (P p (iMkRealBool (isTrue v)))
+  else errG (pos, EPortCondition text)
+
+handlePrim _ _ ns p (IAps (ICon _ (ICPrim _ PrimPortParam)) [t] [posE,nameE,x]) = do
+  pos <- evalPosition posE
+  (name,_) <- evalString nameE
+  Params.checkInlineParam (fmap snd . evalUH) ns pos name t x
+  return (P p (icUndet itPrimUnit UNotUsed))
+
+handlePrim _ (clk,_) _ p (IAps (ICon _ (ICPrim _ PrimPortNew)) [ITNum n] [posE,nameE,zero]) = do
+  pos <- evalPosition posE
+  (name,_) <- evalString nameE
+  key <- newNativePort LocalSink name pos n clk zero
+  return (P p (iMkLitAt pos itInteger key))
+
+handlePrim _ (clk,rst) ns p (IAps (ICon _ (ICPrim _ PrimPortInput)) [ITNum n] [posE,nameE,zero,write]) = do
+  pos <- evalPosition posE
+  (name,_) <- evalString nameE
+  let use = InstanceInput ns rst write
+  key <- newNativePort use (instancePortName (drop 1 ns) name) pos n clk zero
+  return (P p (iMkLitAt pos itInteger key))
+
+handlePrim _ (clk,_) ns p (IAps (ICon _ (ICPrim _ PrimPortOutput)) _ [posE,nameE]) = do
+  pos <- evalPosition posE
+  (name,_) <- evalString nameE
+  let use = InstanceOutput False
+  key <- newNativePort use (instancePortName (drop 1 ns) name) pos 0 clk iTrue
+  return (P p (iMkLitAt pos itInteger key))
+
+handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortExpose)) _ [keyE]) = do
+  key <- evalInteger keyE
+  when (key >= 0) $ do
+    port <- getNativePort key
+    setNativePort key port {npUse = ExternalPort}
+  return (P p (icUndet itPrimUnit UNotUsed))
+
+handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortDrive)) _ [posE,descE,sinkE,maskE,update]) = do
+  pos <- evalPosition posE
+  (desc,_) <- evalString descE
+  Ports.drive portEval pos desc sinkE maskE update
+  return (P p (icUndet itPrimUnit UNotUsed))
+
+handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortFinish)) _ [keyE]) = do
+  key <- evalInteger keyE
+  port <- getNativePort key
+  Ports.warnUndriven port
+  return (P p (npBits port))
+
+handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortGuard)) _ [posE,guardE]) = do
+  pos <- evalPosition posE
+  _ <- Ports.staticValue portEval pos "condition" guardE
+  return (P p (icUndet itPrimUnit UNotUsed))
 
 handlePrim isMFix curClkRstn ns p e@(IAps (ICon _ (ICPrim { primOp = PrimSavePortType })) _ [e_mname, e_port, e_type]) = do
   mname <- do m <- evalMaybe e_mname
@@ -1655,6 +1836,37 @@ chkStateVarTypes i t tss = do
     findATFs _ = []
 
 -- instantiate a state variable (Verilog module)
+-- Both synthesis paths use the same argument checks and state allocator.
+instantiateState :: Bool -> IStateLoc -> IType -> [[IType]] -> VModInfo -> [HExpr] -> G HExpr
+instantiateState isImport ns ty types info es = do
+    let inst = stateLocToId ns
+        vargs = vArgs info
+    when (length vargs /= length es) $
+        internalError ("Unexpected argument count for " ++ ppReadable inst)
+    (args,ports) <- mapAndUnzipM (iExpandSubmodArg inst) (zip vargs es)
+    state@(ICon _ (ICStateVar {iVar = v})) <- newState True isImport ty types info ns args
+    mapM_ (chkModuleArgumentClkRst inst v) (zip3 vargs args ports)
+    return state
+
+-- A conditional port that does not exist for the actual parameters has
+-- no pin. Decide this from the elaborated interface value.
+presentPins :: IType -> HExpr -> PB.Boundary -> G PB.Boundary
+presentPins ifct ifc b = do
+    let present pin = do
+          P _ e <- evalCExpr PortLayout (PB.pinPresent pin) (ifct `itFun` itBit1) [E ifc]
+          (_, P _ v) <- evalUH e
+          return (not (isFalse v))
+    pins <- filterM present (PB.pins b)
+    return b { PB.pins = pins }
+
+savePinTypes :: Maybe Id -> PB.Boundary -> G ()
+savePinTypes inst b = do
+    flags <- getFlags
+    st <- getSymTab
+    let save pin = savePortType inst (VName (getIdBaseString (PB.pinName pin)))
+                                    (iConvT flags st (PB.pinData pin))
+    mapM_ save (PB.pins b)
+
 newState :: Bool -> Bool -> IType -> [[IType]] -> VModInfo ->
             IStateLoc -> [HExpr] -> G HExpr
 newState b ui t tss vi ns es = do
@@ -2037,7 +2249,9 @@ convRules curClkRstn@(curClk, _) ns p0 e = do
         (c', a', ws) <- evalRule (ns, hide, str') rps rId p' c a
 
         let ruleExpr = iePrimWhen itAction c' a'
-        chkClockDomain "rule" rId ws ruleExpr
+            -- The port check has reported a drive from another domain.
+            connection = not (null [ () | RPNativeConnection {} <- rps ])
+        unless connection $ chkClockDomain "rule" rId ws ruleExpr
         chkResetDomain "rule" rId ws ruleExpr
 
         -- if there is no associated clock, add the default clock
@@ -2351,6 +2565,66 @@ evalPositions e = do
 
 -----------------------------------------------------------------------------
 
+portModule :: IType -> IType
+portModule = ITAp (ITCon idModule (IKFun IKStar IKStar) TIabstract)
+
+portEval :: Ports.Evaluator
+portEval = Ports.Evaluator (fmap snd . evalUH) evalNF eval1
+
+-- Emit exactly one continuous write per actual input after all inline
+-- clients have had an opportunity to drive it. Top-level inputs were
+-- marked external by the synthesis adapter and never acquire a rule.
+-- The rule belongs to the module and is named by the port, such as
+-- connect_u_a for u.a or connect_u_ci_0_x for u.ci[0].x.
+finishInstancePorts :: G ()
+finishInstancePorts = do
+  ports <- allNativePorts
+  let finish (_,port) = case npUse port of
+        InstanceInput _ rst write -> do
+          Ports.warnUndriven port
+          let pos = npPos port
+              src = RPNativeConnection (npName port) [s | (_,_,s) <- reverse (npWrites port)]
+              rp = [RPfireWhenEnabled, RPnoImplicitConditions, RPnoWarn, RPhide,src]
+              attrs = ICon (dummyId pos) (ICRuleAssert itBit0 rp)
+              flat c = if c == '.' || c == '[' then "_" else if c == ']' then "" else [c]
+              name = iMkStringAt pos ("connect_" ++ concatMap flat (npName port))
+              rule = iAps icRule [] [name,attrs,iTrue,iAp write (npBits port)]
+              root = mkId pos (mkFString "_connect")
+          ns <- newIStateLoc root root itPrimUnit []
+          iExpandRules (npClock port,rst) ns pTrue rule
+        _ -> return ()
+  mapM_ finish ports
+
+-- A port read before it was driven gets its final value after
+-- elaboration (IExpandFinal). Evaluate that value while the evaluator is
+-- still available, so every heap cell it reaches is in normal form. Keep
+-- the value itself: its concatenation of drivers selects bits precisely.
+normalizePendingPorts :: G ()
+normalizePendingPorts = do
+  ports <- allNativePorts
+  sequence_ [walkNF (npBits port) | (_,port) <- ports, npPending port]
+
+-- An instance output counts as read once its value is used, also by a
+-- method of this module. Check after the interface is elaborated.
+warnUnreadOutputs :: G ()
+warnUnreadOutputs = do
+  flags <- getFlags
+  when (warnUnreadInstanceOutput flags) $ do
+    ports <- allNativePorts
+    sequence_ [eWarning (npPos port,WPortUnread (npName port)) |
+               (_,port) <- ports, InstanceOutput False <- [npUse port]]
+
+-- The constructor number of a value of an enumeration
+evalConNo :: HExpr -> G Integer
+evalConNo e = do
+  e' <- evaleUH e
+  case e' of
+    ICon _ (ICCon { conTagInfo = cti }) -> return (conNo cti)
+    IAps (ICon _ (ICCon { conTagInfo = cti })) _ [] -> return (conNo cti)
+    -- A type with only nullary constructors is represented by its tag.
+    IAps (ICon _ (ICPrim _ PrimChr)) _ [tag] -> evalInteger tag
+    _ -> nfError "evalConNo" e'
+
 evalInteger :: HExpr -> G Integer
 evalInteger e = do
   e' <- evaleUH e
@@ -2501,6 +2775,7 @@ nfError :: String -> HExpr -> G a
 nfError str e = do
     when doDebug $ traceM ("nfError: " ++ str)
     e' <- unheapAll e
+    Ports.pendingError (getIExprPosition e') e'
     eNoNF e'
 
 evalNF :: HExpr -> G (PExpr, HWireSet)
@@ -2549,6 +2824,13 @@ walkNF e =
 
         recurse p0 u =
             case u of
+                -- Undriven port bits keep their placeholder until the end
+                -- of elaboration. They belong to the port's clock domain.
+                IAps (ICon _ (ICPrim _ PrimPortFinal)) _ _
+                  | Just (key,_,_) <- Ports.portFinalOf u -> do
+                    clk <- npClock <$> getNativePort key
+                    upd p0 u (if isMissingDefaultClock clk then wsEmpty else wsAddClock clk wsEmpty)
+
                 -- remove PrimSetSelPosition
                 IAps (ICon _ (ICPrim _ PrimSetSelPosition)) _ [_, e] -> do
                     (P pe e', ws_e) <- walkNF e
@@ -2765,11 +3047,6 @@ evaleNF_ModArg inst_id (varg, e) = do
                     EModPortHasImplicit (pfpString inst_id) (pfpString varg_id))]
     return (e', ws)
 
-fuse :: (Integer, HExpr) -> (Integer, HExpr) -> (Integer, HExpr)
-fuse (sz1, e1) (sz2, e2) = (sz3, e)
-  where e = IAps icPrimConcat [ITNum sz2, ITNum sz1, ITNum sz3] [e2, e1]
-        sz3 = sz1 + sz2
-
 -- Evaluate to WHNF and follow heap pointer
 -- (WHNF = top-level expression is not an application)
 -- pexpr is returned by eval, iexpr is pexpr converted into iexpr
@@ -2795,7 +3072,7 @@ evalUH e = do
                            let cells = Array.elems arr
                            let f (ArrayCell p r) = (1, IRefT itBit1 p S.empty r)
                            let e_szs = map f cells
-                           let fused = snd $ foldl1 fuse e_szs
+                           let fused = snd $ foldl1 fuseBits e_szs
                            eval1 fused
                          _ -> internalError ("evalUH - bad special array: " ++ show e0)
             -- traceM ("specialArr: " ++ ppReadable (e, e0, e'))
@@ -2864,11 +3141,21 @@ evalUHn n e = do
 
 -- evaluate a static operator with potentially dynamic (or undetermined) arguments
 -- XXX When the same heap ref appears twice, this does twice the work!
+-- Ordinary operations preserve the complete array in the scheduler.
+-- Port checks have effects, so only visit candidates the index can reach.
+data ArrayVisit = FullArray | ReachablePorts
+
 {-# INLINE evalStaticOp #-}
-evalStaticOp :: HExpr -> IType -> (HExpr -> G PExpr) -> G PExpr
-evalStaticOp e resultType handler =
+{-# INLINE evalPortOp #-}
+evalStaticOp, evalPortOp :: HExpr -> IType -> (HExpr -> G PExpr) -> G PExpr
+evalStaticOp = evalWithArrayVisit FullArray
+evalPortOp = evalWithArrayVisit ReachablePorts
+
+{-# INLINE evalWithArrayVisit #-}
+evalWithArrayVisit :: ArrayVisit -> HExpr -> IType -> (HExpr -> G PExpr) -> G PExpr
+evalWithArrayVisit visit e resultType handler =
     let handler' _ (p, e) = addPredG p $ handler e
-    in  evalStaticOp' True True True e resultType handler'
+    in  evalStaticOp' visit True True True e resultType handler'
 
 -- doUH = use "evalUH" (which forces evaluation of ICLazyArray)
 --        (when False, non-forcing "eval1" is used)
@@ -2878,10 +3165,10 @@ evalStaticOp e resultType handler =
 --           (when False, this is left to the handler)
 --
 {-# INLINE evalStaticOp' #-}
-evalStaticOp' :: Bool -> Bool -> Bool ->
+evalStaticOp' :: ArrayVisit -> Bool -> Bool -> Bool ->
                  HExpr -> IType ->
                  (HExpr -> (HPred, HExpr) -> G PExpr) -> G PExpr
-evalStaticOp' doUH doBK doUndet e resultType handler = do
+evalStaticOp' visit doUH doBK doUndet e resultType handler = do
   (ee, pe@(P p e')) <-
       -- for some array ops, we don't want to force the array (in evalUH)
       if doUH
@@ -2899,8 +3186,8 @@ evalStaticOp' doUH doBK doUndet e resultType handler = do
 
     -- found dynamic expression
     IAps f@(ICon _ (ICPrim _ PrimIf)) [t] [cnd, thn, els] -> do
-      P pthn thn' <- evalStaticOp' doUH doBK doUndet thn resultType handler
-      P pels els' <- evalStaticOp' doUH doBK doUndet els resultType handler
+      P pthn thn' <- evalStaticOp' visit doUH doBK doUndet thn resultType handler
+      P pels els' <- evalStaticOp' visit doUH doBK doUndet els resultType handler
       when doTraceIf $ traceM("evalStaticOp: improveIf try: " ++ ppReadable (t,thn',els'))
       (e'', _) <- improveIf f resultType cnd thn' els'
       when doTraceIf $ traceM("evalStaticOp: improveIf result: " ++ ppReadable e'')
@@ -2909,7 +3196,7 @@ evalStaticOp' doUH doBK doUndet e resultType handler = do
     IAps ic@(ICon _ (ICPrim _ PrimArrayDynSelect))
              [_, ITNum idx_sz] [arr_e, idx_e] -> do
       addPredG p $
-          evalStaticOpInArray' doUH doBK doUndet
+          evalStaticOpInArray' visit doUH doBK doUndet
                                ic idx_e idx_sz arr_e resultType handler
 
 {-
@@ -2917,7 +3204,7 @@ evalStaticOp' doUH doBK doUndet e resultType handler = do
     -- XXX for any prims that take an arg of type PrimAction
     -- found a wrapper around a dynamic expression (of type PrimAction)
     IAps f@(ICon _ (ICPrim _ pi)) [] [e2] | isIfWrapper pi ->
-      P p2 e2' <- evalStaticOp' doUH doBK doUndet e2 resultType handler
+      P p2 e2' <- evalStaticOp' visit doUH doBK doUndet e2 resultType handler
       let p' = pConj p p2
           e'' = IAps f [] [e2']
       return (P p' e'')
@@ -2926,7 +3213,7 @@ evalStaticOp' doUH doBK doUndet e resultType handler = do
     -- push inside book-keeping operators
     IAps f@(ICon _ (ICPrim _ PrimSetSelPosition)) [ty] [e_pos, e_res]
       | doBK -> do
-      P p_res e_res' <- evalStaticOp' doUH doBK doUndet e_res resultType handler
+      P p_res e_res' <- evalStaticOp' visit doUH doBK doUndet e_res resultType handler
       let p' = pConj p p_res
       -- try reapplying the prim, in case it can apply now
       addPredG p' $
@@ -2949,11 +3236,11 @@ evalStaticOp' doUH doBK doUndet e resultType handler = do
         _ -> return res
 
 {-# INLINE evalStaticOpInArray' #-}
-evalStaticOpInArray' :: Bool -> Bool -> Bool ->
+evalStaticOpInArray' :: ArrayVisit -> Bool -> Bool -> Bool ->
                         HExpr -> HExpr -> Integer ->
                         HExpr -> IType ->
                         (HExpr -> (HPred, HExpr) -> G PExpr) -> G PExpr
-evalStaticOpInArray' doUH doBK doUndet
+evalStaticOpInArray' visit doUH doBK doUndet
                      ic idx_e idx_sz arr_e resultType handler = do
   -- doUH doesn't apply here
   (_, P arr_p arr_e') <- evalUH arr_e
@@ -2966,15 +3253,27 @@ evalStaticOpInArray' doUH doBK doUndet
                                       ppReadable arr_ty ++
                                       show arr_ty)
         -- leave the preds in the array elems, walkNF will collect them
-        let cells = Array.elems arr
+        let (lo,hi) = Array.bounds arr
+            (end,cells) = case visit of
+                FullArray -> (hi,Array.elems arr)
+                ReachablePorts ->
+                    let upper = min hi (2^idx_sz - 1)
+                    in (upper,take (fromInteger (upper - lo + 1)) (Array.elems arr))
             mapFn (ArrayCell ref_p ref_r) = do
                 let ref_e = IRefT elem_ty ref_p S.empty ref_r
-                ref_pe' <- evalStaticOp' doUH doBK doUndet
+                ref_pe' <- evalStaticOp' visit doUH doBK doUndet
                                          ref_e resultType handler
                 return (pExprToHExpr ref_pe')
-        cell_es' <- mapM mapFn cells
+        -- Retain array positions for the resulting data mux. Do not run
+        -- a read check or force the value of an unreachable endpoint.
+        cell_es' <- case visit of
+          FullArray -> mapM mapFn cells
+          ReachablePorts -> do
+            possible <- Ports.possibleIndex portEval idx_sz idx_e
+            sequence [if possible j then mapFn cell else return (icUndet resultType UNotUsed)
+                      | (j,cell) <- zip [lo..end] cells]
         (e', _) <- improveDynSel ic idx_e idx_sz
-                        arr_i arr_ty' (Array.bounds arr) cell_es'
+                        arr_i arr_ty' (lo,end) cell_es'
         return $ P arr_p e'
     _ -> internalError ("evalStaticOpInArray': fall through: " ++
                         ppReadable arr_e')
@@ -3212,6 +3511,15 @@ bldApUH' s f as = do
         when doConAp $ traceM ("bldApUH' " ++ s ++ " " ++ ppReadable e)
         return (P pTrue e)
 
+-- Constant folding must preserve the argument predicate. A primitive
+-- with no reduction keeps its caller's fallback (and its sharing).
+foldPrim :: Position -> HPred -> PrimOp -> [IType] -> [HExpr] -> G PExpr -> G PExpr
+foldPrim pos pred op ts es fallback =
+    case doPrimOp pos op ts es of
+      Just (Right value) -> return (P pred value)
+      Just (Left msg) -> errG (pos, msg)
+      Nothing -> fallback
+
 conAp' :: Id -> IConInfo HeapData -> HExpr -> [Arg] -> G PExpr
 
 -- Delta rules: execute primitives (constants)
@@ -3333,7 +3641,7 @@ conAp' _ (ICIs { conTagInfo = cti }) i as =
       [ E e ] -> do
           let tys = takeT as
               ty = itBit1
-          evalStaticOp' True True False e ty (doIs i tys cti)
+          evalStaticOp' FullArray True True False e ty (doIs i tys cti)
       _ -> internalError ("conAp': ICIs: " ++ ppReadable (mkAp i as))
 conAp' c (ICOut { iConType = outty, conTagInfo = cti }) o as = do
     case dropT as of
@@ -3349,7 +3657,7 @@ conAp' c (ICOut { iConType = outty, conTagInfo = cti }) o as = do
               toHeapArg a = return a
           as'' <- mapM toHeapArg as'
 -}
-          evalStaticOp' True True False e resType (doOut o c tys ty cti as')
+          evalStaticOp' FullArray True True False e resType (doOut o c tys ty cti as')
       _ -> internalError ("conAp': ICOut: " ++ ppReadable (mkAp o as))
 conAp' c (ICSel { iConType = selty, selNo = n }) sel as = do
     case dropT as of
@@ -3365,7 +3673,17 @@ conAp' c (ICSel { iConType = selty, selNo = n }) sel as = do
               toHeapArg a = return a
           as'' <- mapM toHeapArg as'
 -}
-          evalStaticOp' True True False e resType (doSel sel c tys ty n as')
+          -- An enclosing generic function can leave the result of a
+          -- polymorphic interface method unknown until this application.
+          case (ty,as') of
+            (ITForAll {}, T _ : _) | ([ifc],_) <- itGetArrows selty', isIfcType ifc -> do
+                st <- getSymTab
+                concrete <- instFunType ty (takeT as')
+                case legacyMethod st c (iToCT (snd (itGetArrows concrete))) of
+                  Left msg -> errG (getPosition c, ENativePortType msg)
+                  Right () -> return ()
+            _ -> return ()
+          evalStaticOp' FullArray True True False e resType (doSel sel c tys ty n as')
       _ -> internalError ("conAp': ICSel: " ++ ppReadable (mkAp sel as))
 
 -- constructors are non-strict
@@ -3428,7 +3746,7 @@ conAp' _ (ICPrim _ PrimImpCondOf) fe (T t : E e : as) = do
   eWarning (getIExprPosition fe, WExperimental "primImpCondOf")
   let ce = CLam (Right id_x) (CApply (CVar idPrimDeepSeqCond) [CVar id_x, CVar id_x])
   let it = t `itFun` t
-  P p  f <- evalCExpr "PrimImpCondOf" ce it as
+  P p  f <- evalCExpr (Reflection PrimImpCondOf) ce it as
   -- only UH here because PrimDeepSeqCond should do the rest
   (_, P p' e') <- evalUH (mkAp f (E e : as))
   -- XXX this is duplicate work if primSeqCond was employed?
@@ -3454,6 +3772,41 @@ conAp' i (ICPrim _ PrimError) _ (T t : E pos_e : E s : as) = do
   showPrimError pos s
   internalError "IExpand: unhandled PrimError"
 
+conAp' _ (ICPrim _ PrimPortMask) _ [T (ITNum n),T (ITNum k),E posE,E setter,E field] = do
+  pos <- evalPosition posE
+  Ports.fieldMask portEval pos n k setter field
+conAp' _ (ICPrim _ PrimPortIndexMask) _
+       [T ty,T (ITNum dx),T (ITNum k),T (ITNum n),E posE,E _,E active,E idx,E child] = do
+  pos <- evalPosition posE
+  enabled <- evalInteger active
+  Ports.indexMask portEval pos ty dx k n (enabled /= 0) idx child
+conAp' _ (ICPrim _ PrimPortSliceMask) _
+       [T (ITNum dx),T (ITNum n),E _,E hi,E lo] = Ports.sliceMask portEval dx n hi lo
+
+-- A read of an instance output, for the unread-output warning. The
+-- selector may be a runtime condition or array index: mark every leaf.
+conAp' _ (ICPrim _ PrimPortWatch) _ (T _ : E keyE : E x : as) = do
+  _ <- evalPortOp keyE itBit1 $ \k -> do
+    key <- evalInteger k
+    when (key >= 0) (Ports.watch key)
+    return (pExpr iTrue)
+  evalAp "port watch" x as
+conAp' _ (ICPrim _ PrimPortCast) _ (T _ : T _ : E x : as) = do
+  (_, P p v) <- evalUH x
+  addPredG p (evalAp "port cast" v as)
+conAp' _ (ICPrim _ PrimPortAbsent) _ (T _ : E posE : E nameE : _) = do
+  pos <- evalPosition posE
+  (name,_) <- evalString nameE
+  errG (pos, EPortAbsent name)
+conAp' _ (ICPrim _ PrimPortAbsentUse) _ (T _ : E posE : E whatE : _) = do
+  pos <- evalPosition posE
+  (what,_) <- evalString whatE
+  errG (pos, EPortAbsentUse what)
+conAp' _ (ICPrim _ PrimPortRead) _ [T n, E _, E key] =
+  evalPortOp key (aitBit n) $ \k -> do
+    i <- evalInteger k
+    getNativePort i >>= Ports.readValue i >>= eval1
+
 conAp' i (ICPrim _ PrimGenerateError) _ (T t : E num_e : E pos_e : E s : as) = do
   num <- evalInteger num_e
   pos <- evalPosition pos_e
@@ -3469,7 +3822,7 @@ conAp' i (ICPrim _ PrimUninitialized) _ (T t : as) = do
   let it = itPosition `itFun` itString `itFun` t
   -- polymorphism should be resolved
   let ce = CVar idPrimMakeUninitialized
-  evalCExpr "PrimUninitialized" ce it as
+  evalCExpr (Reflection PrimUninitialized) ce it as
 
 conAp' i (ICPrim _ PrimRawUninitialized) _ (T t : E pos_e : E name : as) = do
   -- note that we don't fall back to PrimUninitialized
@@ -3491,7 +3844,7 @@ conAp' _ (ICPrim _ PrimMarkArrayUninitialized) _ (T t : E pos_e : E name_e : E a
 conAp' _ (ICPrim _ PrimMarkArrayInitialized) _ (T t : E arr : as) =
     -- use evalStaticOp, but don't have it call "evalUH",
     -- because we don't want to trigger lazy array evaluation / fusing
-    evalStaticOp' False True False arr arr_ty doMarkArrayInit
+    evalStaticOp' FullArray False True False arr arr_ty doMarkArrayInit
   where
     arr_ty = ITAp itPrimArray t
     doMarkArrayInit :: HExpr -> (HPred, HExpr) -> G PExpr
@@ -3748,7 +4101,7 @@ conAp' ci prim@(ICPrim _ PrimSetSelPosition) f (T _ : E pos_e : E res_e : as) = 
       icon = (ICon ci prim)
       handler = doSetSelPosition icon t' poss
   -- don't allow evalStaticOp to push through PrimSetSelPosition
-  evalStaticOp' True False True res_e' t' handler
+  evalStaticOp' FullArray True False True res_e' t' handler
 
 -- Dynamically unfold and evaluate string primitives of one argument
 conAp' _ prim@(ICPrim _ op) fe@(ICon prim_id _) [E e] | stringPrim op =
@@ -3847,16 +4200,11 @@ conAp' _ prim@(ICPrim _ op) fe@(ICon prim_id _) [E e]
     | (integerPrim op || realPrim op)
     = evalStaticOp e resType handleLit
   where pos = getIExprPosition fe -- assuming the operator has a good position
-        handleLit e' | (isIConInt e' || isIConReal e') = do
-          case (doPrimOp pos op [] [e']) of
-            Just (Right e) -> return $ pExpr $ e
-            Just (Left errmsg) -> errG (pos, errmsg)
-            Nothing -> internalError ("IExpand.conAp' - can't calculate: " ++
-                                      ppReadable (op, e'))
-                     | otherwise = nfError "integer/realPrim 1" $ mkAp fe [E e']
-        -- if we touch a module parameter we can't evaluate further
-        -- handleLit e' | isIConParam e' = nfError $ mkAp fe [E e']
-        -- handleLit e' = return $ pExpr $ mkAp fe [E e']
+        handleLit x
+          | isIConInt x || isIConReal x =
+              foldPrim pos pTrue op [] [x] $
+                internalError ("IExpand.conAp' - can't calculate: " ++ ppReadable (op,x))
+          | otherwise = nfError "integer/realPrim 1" (mkAp fe [E x])
         resType = dropArrows 1 (iConType prim)
 
 -- Dynamically unfold and evaluate integer/real primitives of two arguments
@@ -3864,19 +4212,12 @@ conAp' _ prim@(ICPrim _ op) fe@(ICon prim_id _) [E e1, E e2]
     | (integerPrim op || realPrim op)
     = evalStaticOp e1 resType handleLit
   where pos = getIExprPosition fe -- assuming the operator has a good position
-        handleLit e1' =
-            do evalStaticOp e2 resType (handleLit2 e1')
-        handleLit2 e1' e2' | (isIConInt e1' || isIConReal e1') &&
-                             (isIConInt e2' || isIConReal e2') = do
-          case (doPrimOp pos op [] [e1', e2']) of
-            Just (Right e) -> return $ pExpr $ e
-            Just (Left errmsg) -> errG (pos, errmsg)
-            Nothing -> internalError ("IExpand.conAp' - can't calculate: " ++
-                                      ppReadable (op, e1', e2'))
-                           | otherwise = nfError "integer/realPrim 2" $ mkAp fe [E e1', E e2']
-        -- if we touch a module parameter, we can't evaluate further
-        -- handleLit2 e1' e2' | isIConParam e1 || isIConParam e2 = nfError $ mkAp fe [E e1', E e2']
-        -- handleLit2 e1' e2' = return $ pExpr $ mkAp fe [E e1', E e2']
+        handleLit x = evalStaticOp e2 resType (handleLit2 x)
+        handleLit2 x y
+          | (isIConInt x || isIConReal x) && (isIConInt y || isIConReal y) =
+              foldPrim pos pTrue op [] [x,y] $
+                internalError ("IExpand.conAp' - can't calculate: " ++ ppReadable (op,x,y))
+          | otherwise = nfError "integer/realPrim 2" (mkAp fe [E x,E y])
         resType = dropArrows 2 (iConType prim)
 
 -- Strict primitives
@@ -3903,17 +4244,12 @@ conAp' _ (ICPrim _ op) fe@(ICon prim_id _) as | strictPrim op = do
         -- XXX if all of the arms are IntLit, at least for single argument ops
         -- XXX (in the absence of this, we do a special case for PrimBNot, see below)
         if all isIntLit as' && not (null as') then
-            case doPrimOp bestPosition op
+            -- Preserve the unheaped arguments (including predicates)
+            -- for primitives such as PrimChr that may not reduce.
+            foldPrim bestPosition p op
                      [ t | T t@(ITNum _) <- as' ]
-                     [ e | E e@(ICon _ (ICInt {})) <- as' ] of
-            Just (Right e) -> return (P p e)
-            Just (Left errmsg) -> errG (bestPosition, errmsg)
-            Nothing ->
-                --internalError ("conAp' strictPrim: " ++ ppReadable (op, as'))
-                -- For now, make this arm a no-op, because some examples do
-                -- reach here with prims that do not reduce (like PrimChr)
-                -- (This uses the unheaped "ees", which includes the predicate.)
-                bldAp' "Prim 1" fe ees
+                     [ e | E e@(ICon _ (ICInt {})) <- as' ]
+                     (bldAp' "Prim 1" fe ees)
          else
             case (op, as') of
             (PrimBNot, [E e]) | isDyn e ->
@@ -3947,8 +4283,8 @@ conAp' _ (ICPrim _ op) fe@(ICon prim_id _) as | strictPrim op = do
 
             -- position primitives
             (PrimPrintPosition, [E (ICon _ (ICPosition { iPosition = poss } ))]) -> do
-                let pos = getICPosition "PrimPrintPosition" poss
-                return (P p (iMkString (ppReadable pos)))
+                let text = ppReadable (getICPosition "PrimPrintPosition" poss)
+                return (P p (iMkString text))
 
             -- reflective type primitives
             (PrimTypeEQ, [E (ICon _ (ICType {iType = t1 })), E (ICon _ (ICType {iType = t2}))]) ->
@@ -4026,6 +4362,15 @@ conAp' _ (ICPrim _ op) fe@(ICon prim_id _) as | strictPrim op = do
               when doTrans $ traceM ("conAp: iTransform fallthrough: " ++ ppReadable (op, mkAp fe as'))
               errh <- getErrHandle
               case (iTransExpr errh (mkAp fe as')) of
+                  -- A constant can be buried in a nested concatenation.
+                  -- Only follow a heap reference if the source width
+                  -- strictly decreased, so this reduction terminates.
+                  (e'@(IAps (ICon _ (ICPrim _ PrimSelect)) [_,_,ITNum n] [IRefT {}]),True)
+                    | Just m <- case (op,as') of
+                         (PrimExtract,T (ITNum w):_) -> Just w
+                         (PrimSelect,_:_:T (ITNum w):_) -> Just w
+                         _ -> Nothing
+                    , n < m -> addPredG p (eval1 e')
                   (e', True) | isBitType (iGetType e') -> do
                     -- we used to evaluate further here, but that shouldn't
                     -- be necessary (and probably indicates a bug elsewhere)
@@ -4057,9 +4402,28 @@ conAp' i ic@(ICPrim _ PrimGenVerilog) p [] = do
   return (pExpr e)
 
 conAp' i ic@(ICPrim _ PrimGenModuleName) p [] = do
-  modname <- getModuleName
+  -- A generated native module is named by its plan, which may have to
+  -- decide the name now.
+  service <- getNativeService
+  modname <- maybe getModuleName liftIO (nsModuleName service)
   let e = iMkString modname
   return (pExpr e)
+
+-- (* setModuleName = s *) names the native module in whose body it is
+-- written, when that module is being generated for its arguments. The
+-- attribute of an inlined module or a legacy module is ignored.
+conAp' i (ICPrim _ PrimSetModuleName) _ (T t : E pos_e : E owner_e : E name_e : E e : as) = do
+  pos <- evalPosition pos_e
+  (owner, _) <- evalString owner_e
+  name_e' <- evaleUH name_e
+  service <- getNativeService
+  case name_e' of
+    ICon _ (ICString { iStr = name }) -> case nsContext service of
+      Just (key,_) | moduleOf key == owner -> liftIO (nsSetModuleName service pos name)
+      _ -> eWarning (pos, WSetModuleNameIgnored)
+    _ -> errG (pos, ESetModuleName "The name must be a String known at elaboration time.")
+  evalAp "PrimSetModuleName - result" e as
+  where moduleOf = reverse . takeWhile (/= ':') . reverse . takeWhile (/= '|')
 
 -- Non-strict primitives
 -- (if c t e) ... --> if c (t ...) (e ...)
@@ -4092,6 +4456,16 @@ conAp' _ (ICPrim _ PrimNoReset) f as = bldAp' "PrimNoReset" (icNoReset) as
 
 -- evaluate PrimNoPosition
 conAp' _ (ICPrim _ PrimNoPosition) f as = bldAp' "PrimNoPosition" (icNoPosition) as
+
+-- Reconstitute a closed array literal inside this elaborator's own heap.
+conAp' i (ICPrim _ PrimBuildArray) _ (T t : xs) = do
+  let cell (E x) = do
+        IRefT _ ptr _ r <- toHeapCon "array-literal" t x Nothing
+        return (ArrayCell ptr r)
+      cell _ = internalError "non-value in array literal"
+  cells <- mapM cell xs
+  let arr = Array.listArray (0,toInteger (length cells)-1) cells
+  return (pExpr (ICon i (ICLazyArray (ITAp itPrimArray t) arr Nothing)))
 
 conAp' i (ICPrim _ PrimArrayNew) f as = do
   when doDebug $ traceM ("conAp': Lazy PrimArrayNew")
@@ -4132,7 +4506,8 @@ conAp' sel_i sel_c@(ICPrim _ PrimArrayDynSelect) _
                 all_eq = case cells of
                            (c:cs) -> all (eqFn c) cs
                            _ -> internalError ("doDynSel: empty array")
-            if all_eq
+            collapse <- Ports.canCollapseSelection elem_ty
+            if all_eq && collapse
               then let (ArrayCell ptr ref) = head cells
                        elem_e = IRefT elem_ty ptr S.empty ref
                        -- still need to check the bounds
@@ -4214,6 +4589,15 @@ conAp' i (ICPrim _ PrimArrayDynUpdate) f
   when (not (null as')) $
       internalError ("conAp' PrimArrayDynUpdate: " ++ ppReadable as')
   bldApUH' "DynUpd" f as
+
+-- A derived module monad may inspect its representation before reaching a
+-- base Module bind. Lift the request into that monad using its IsModule
+-- dictionary. Only context-dependent arguments need the original body.
+conAp' i (ICPrim ty PrimNativeInstance) f as = do
+  adapted <- Params.adaptModuleMonad i ty f [t | T t <- as] [e | E e <- as]
+  case adapted of
+    Nothing -> bldAp' "PrimNativeInstance" f as
+    Just expr -> eval1 expr
 
 -- assuming any remaining primitives are non-strict
 conAp' _ ic@(ICPrim { }) f as = do
@@ -4495,6 +4879,7 @@ doArrayUpdate f as = internalError("IExpand.doArrayUpdate : " ++ ppReadable f ++
 doIf :: HExpr -> [Arg] -> G PExpr
 doIf f@(ICon _ (ICPrim _ PrimIf)) [T t, E cnd, E thn, E els] = do
     (ecnd, P p cnd') <- evalUH cnd
+    collapse <- Ports.canCollapseSelection t
     when doDebug $ traceM ("if " ++ ppReadable (cnd, cnd'))
     --when doDebug $ traceM ("if2 " ++ show cnd')
     case cnd' of
@@ -4504,11 +4889,11 @@ doIf f@(ICon _ (ICPrim _ PrimIf)) [T t, E cnd, E thn, E els] = do
       -- The condition did not evaluate, but there is still a chance to proceed.
       -- If the then and else branch are "equal" the condition can be ignored.
       -- Should not be done via ITransform because of implicit condition handling
-          if thn == els then
+          if thn == els && collapse then
             eval1 thn
            else do -- evaluate to WHNF and try again
              (ethn, P pthn thn') <- evalUH thn
-             if thn' == els then
+             if thn' == els && collapse then
               return (P pthn thn')
                else do
                 (eels, P pels els') <- evalUH els
@@ -4533,6 +4918,8 @@ doIf f as = internalError("IExpand.doIf : " ++ ppReadable f ++ ppReadable as)
 -- improve the static elaboration of the output of an if
 -- to prevent exponential growth with conditional assignments and updates
 improveIf :: HExpr -> IType -> HExpr -> HExpr -> HExpr -> G (HExpr, Bool)
+improveIf f t cnd thn els | Ports.portReference t =
+  return (IAps f [t] [cnd,thn,els], False)
 -- merge cells if the arrays have the same size (since our bounds are always 0 .. n - 1)
 improveIf f t cnd (ICon i1 (ICLazyArray { iConType = ct1, iArray = arr1 }))
                   (ICon i2 (ICLazyArray { iConType = ct2, iArray = arr2 })) | Array.bounds arr1 == Array.bounds arr2 =
@@ -4542,7 +4929,8 @@ improveIf f t cnd (ICon i1 (ICLazyArray { iConType = ct1, iArray = arr1 }))
                       _ -> internalError "IExpand.improveIf arrsz1 == arrsz2: elemType"
          refs1 = Array.elems arr1
          refs2 = Array.elems arr2
-     refs' <- zipWithM (\ref1 ref2 -> if (ac_ptr ref1) == (ac_ptr ref2) then
+     collapse <- Ports.canCollapseSelection elemType
+     refs' <- zipWithM (\ref1 ref2 -> if collapse && (ac_ptr ref1) == (ac_ptr ref2) then
                                        return ref1
                                       else do let e1 = IRefT elemType (ac_ptr ref1) S.empty (ac_ref ref1)
                                               let e2 = IRefT elemType (ac_ptr ref2) S.empty (ac_ref ref2)
@@ -4750,7 +5138,7 @@ improveIfUndet _         t = not $ isBitType t
 --
 improveDynSel :: HExpr -> HExpr -> Integer ->
                  Id -> IType -> (Integer, Integer) -> [HExpr] -> G (HExpr, Bool)
-improveDynSel ic idx_e idx_sz arr_i arr_ty arr_bounds elem_es =
+improveDynSel ic idx_e idx_sz arr_i arr_ty arr_bounds elem_es = do
   let
       elem_ty =
           case arr_ty of
@@ -4766,8 +5154,8 @@ improveDynSel ic idx_e idx_sz arr_i arr_ty arr_bounds elem_es =
             (e:es) -> (e, es)
             _ -> internalError ("improveDynSel: head")
       all_eq = all (== elems_head) elems_tail
-  in
-    if all_eq
+  collapse <- Ports.canCollapseSelection elem_ty
+  if all_eq && collapse
     then -- still need to check the bounds
          let sel_pos = getIExprPosition ic
              res_e = mkDynSelBoundsCheck sel_pos idx_sz arr_bounds
@@ -4949,14 +5337,12 @@ pushBNot' pos fe visited e = do
                 Nothing -> return (P (pConj pe pres) res)
   where
     bnotLeaf ee ew =
-        case doPrimOp pos PrimBNot [] [ew] of
-          Just (Right r) -> return (pExpr r)
-          Just (Left errmsg) -> errG (pos, errmsg)
+        foldPrim pos pTrue PrimBNot [] [ew] $
           -- re-enter the evaluator on the HEAPED leaf: the leaf is not
           -- dyn, so this lands in the strict-prim catch-all, which
           -- applies iTransExpr simplifications (e.g. !(a==b) folding)
           -- that downstream static folding depends on
-          Nothing -> evalAp "Prim PrimBNot" fe [E ee]
+          evalAp "Prim PrimBNot" fe [E ee]
     -- deliver a heaped result: a constant comes back BARE, with the
     -- cell's pred lifted into the P, so that equal constants in
     -- sibling branches/elements still fold structurally; anything
@@ -5168,8 +5554,12 @@ isIntLit (E (ICon _ (ICInt { }))) = True
 isIntLit (T (ITNum _)) = True
 isIntLit _ = False
 
-evalCExpr :: String -> CExpr -> IType -> [Arg] -> G PExpr
-evalCExpr tag ce it as = do
+-- Type errors in a user port layout are source errors. The compiler's
+-- reflection expressions, on the other hand, must already be well typed.
+data ExprOrigin = PortLayout | Reflection PrimOp deriving (Eq, Show)
+
+evalCExpr :: ExprOrigin -> CExpr -> IType -> [Arg] -> G PExpr
+evalCExpr origin ce it as = do
   mexpr <- lookupCExprCache ce it
   ie <- case mexpr of
           Just ie -> do
@@ -5177,28 +5567,32 @@ evalCExpr tag ce it as = do
             return ie
           Nothing -> do
             when doTraceCExprCache $ traceM $ "evalCExpr cache miss: " ++ ppString (ce, it)
-            cExprToIExpr tag ce it
-  evalAp tag ie as
+            cExprToIExpr origin ce it
+  evalAp (show origin) ie as
 
-cExprToIExpr :: String -> CExpr -> IType -> G HExpr
-cExprToIExpr tag ce it = do
-  --traceM("evalCExpr " ++ tag ++ "; ce: " ++ show ce ++ "; ct: " ++ show ct ++ "; as: " ++ show as)
+cExprToIExpr :: ExprOrigin -> CExpr -> IType -> G HExpr
+cExprToIExpr origin ce it = do
+  --traceM("evalCExpr " ++ show origin ++ "; ce: " ++ show ce ++ "; ct: " ++ show ct ++ "; as: " ++ show as)
   flags <- getFlags
   r <- getSymTab
-  let err_tag = "evalCExpr " ++ tag
+  let err_tag = "evalCExpr " ++ show origin
   -- built-in typeclass reflection only uses coherent typeclasses
   -- XXX there may be a corner case if we depend on user code that requires
   -- XXX incoherent matching
   let ct = iToCT it
   let ti_res = TM.runTI flags False r (topExpr ct ce)
   case TM.tiResult ti_res of
-    Left errs -> internalError (err_tag ++ " errors: " ++ ppReadable errs)
+    Left errs | origin == PortLayout -> errsG errs
+              | otherwise -> internalError (err_tag ++ " errors: " ++ ppReadable errs)
     Right (ps, ce') -> do
       let convT = iConvT flags r
           newATFs = M.mapKeys (\(i, ts) -> (i, map convT ts))
                               (M.map convT (TM.tiATFCache ti_res))
       mergeATFCache newATFs
-      when (not (null ps)) $ internalError (err_tag ++ " unreduced: " ++ ppReadable ps)
+      when (not (null ps)) $
+        if origin == PortLayout
+          then internalError ("Cannot resolve port layout: " ++ ppReadable ps)
+          else internalError (err_tag ++ " unreduced: " ++ ppReadable ps)
       env <- getDefEnv
       errh <- getErrHandle
       flags <- getFlags
@@ -5219,7 +5613,7 @@ doBuildUndefined t pos i as = do
   let as' =  [E (iMkPosition pos), E (iMkLit itInteger i)] ++ as
   let ce = CVar idMakeUndef
   let it = itPosition `itFun` itInteger `itFun` t
-  evalCExpr "PrimBuildUndefined" ce it as'
+  evalCExpr (Reflection PrimBuildUndefined) ce it as'
 
 -----------------------------------------------------------------------------
 

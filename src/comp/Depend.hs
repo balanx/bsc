@@ -34,10 +34,12 @@ import FileNameUtil(hasDotSuf, dropSuf, baseName, dirName,
 import FileIOUtil(readFilesPath, readBinFilePath, readFileCatch, writeFileCatch,
                   removeFileCatch)
 import GenBin(currentBinFile, binImports)
+import SpecFiles(moduleName)
 import Id
 import PreIds(idPrelude, idPreludeBSV)
 import Parser.Classic(pPackage, errSyntax, classicWarnings)
-import Parser.BSV(bsvParseString)
+import Parser.BSV(bsvParseSource)
+import Parser.BSV.CVParserCommon(ParsedPackage(..))
 import CSyntax
 import GenFuncWrap(makeGenFuncId)
 import IOUtil(getEnvDef, progArgs)
@@ -55,8 +57,8 @@ type MClockTime = Maybe ClockTime
 
 -- Compilation status for a package
 data CompileStatus = Binary                      -- .bo file, no recompilation needed
-                   | UpToDate CPackage [WMsg]    -- parsed source, dependencies up to date
-                   | Recompile CPackage [WMsg]   -- parsed source, needs recompilation
+                   | UpToDate ParsedPackage [WMsg]    -- parsed source, dependencies up to date
+                   | Recompile ParsedPackage [WMsg]   -- parsed source, needs recompilation
                    deriving (Show)
 
 data PkgInfo = PkgInfo {
@@ -82,7 +84,7 @@ getModificationTime' file =
 -- (This used to also return a list of all generated files which would
 -- result from codegen, so that a later stage could link them.  But this
 -- feature is no longer supported.)
-chkDeps :: ErrorHandle -> Flags -> String -> IO [(FilePath, CPackage, [WMsg])]
+chkDeps :: ErrorHandle -> Flags -> String -> IO [(FilePath, ParsedPackage, [WMsg])]
 chkDeps errh flags name = do
         let gflags = [ mkId noPosition (mkFString s) | s <- genName flags ]
         (pkg, _, warns) <- parseFile errh flags False name
@@ -93,7 +95,7 @@ chkDeps errh flags name = do
         schedulePackages errh flags packages
 
 schedulePackages :: ErrorHandle -> Flags -> DM.Map PkgName PkgInfo ->
-                    IO [(FilePath, CPackage, [WMsg])]
+                    IO [(FilePath, ParsedPackage, [WMsg])]
 schedulePackages errh flags allPackages = do
         -- A binary-only package lists its full transitive closure. Check
         -- every binary's format, but only dependencies with sources can
@@ -152,8 +154,8 @@ getPkgInfo errh flags search pname = do
             return (binary <$> obj)
 
 -- Extract PkgInfo from a parsed CPackage
-getInfo :: Flags -> [ModName] -> FilePath -> CPackage -> [WMsg] -> PkgInfo
-getInfo flags gflags fname pkg@(CPackage i _ imps _ _ defs incs) warns =
+getInfo :: Flags -> [ModName] -> FilePath -> ParsedPackage -> [WMsg] -> PkgInfo
+getInfo flags gflags fname pkg@(ParsedPackage (CPackage i _ imps _ _ defs incs) _) warns =
     -- include the prelude to avoid failures when predule was updated.
     let prelude
            | not (usePrelude flags) = []
@@ -202,7 +204,7 @@ getGenFs flags pi =
     let prefix = dirName (fileName pi) ++ "/"
         getName = getIdString . unQualId
         mkABinFileName i = mkAName (bdir flags) prefix (getName i)
-        mkVerFileName i = mkVName (vdir flags) prefix (getName i)
+        mkVerFileName i = mkVName (vdir flags) prefix (moduleName flags (getName i))
         mkVPIFileNames i = [ mkVPIHName (vdir flags) prefix (getName i),
                              mkVPICName (vdir flags) prefix (getName i) ]
         -- files common to all backends
@@ -335,7 +337,7 @@ flags in the CC variable, for example CC="cc -g", then it will work.
 -- Returns CPackage, TimeInfo, and warnings for passing to compilation
 -- If fatal_name_mismatch is True, package name mismatch causes bsError (aborts)
 -- If False, it's just a bsWarning
-parseFile :: ErrorHandle -> Flags -> Bool -> FilePath -> IO (CPackage, TimeInfo, [WMsg])
+parseFile :: ErrorHandle -> Flags -> Bool -> FilePath -> IO (ParsedPackage, TimeInfo, [WMsg])
 parseFile errh flags fatal_name_mismatch fname = do
     let isClassic = hasDotSuf bscSrcSuffix fname
 
@@ -351,7 +353,7 @@ parseFile errh flags fatal_name_mismatch fname = do
     _ <- dumpStr errh flags t DFcpp dumpnames file
 
     -- parseSrc handles its own dump stages (DFparsed, DFvpp, etc.)
-    (pkg@(CPackage i _ _ _ _ _ _), t', warns) <- parseSrc isClassic errh flags fname_encoded file
+    (parsed@(ParsedPackage pkg@(CPackage i _ _ _ _ _ _) _), t', warns) <- parseSrc isClassic errh flags fname_encoded file
 
     -- Check for package name mismatch
     let reportMismatch = if fatal_name_mismatch then bsError else bsWarning
@@ -369,11 +371,11 @@ parseFile errh flags fatal_name_mismatch fname = do
     -- dump stats
     stats flags DFparsed pkg
 
-    return (pkg, t', warns)
+    return (parsed, t', warns)
 
 -- wrapper to detect file encoding errors (which are detected lazily)
 parseSrc :: Bool -> ErrorHandle -> Flags -> String -> String ->
-            IO (CPackage, TimeInfo, [WMsg])
+            IO (ParsedPackage, TimeInfo, [WMsg])
 parseSrc classic errh flags filename inp = CE.handleJust isEncErr handleErr $ parseSrc' classic errh flags filename inp
     where isEncErr :: CE.IOException -> Maybe CE.IOException
           isEncErr e | InvalidArgument <- ioeGetErrorType e = Just e
@@ -381,7 +383,7 @@ parseSrc classic errh flags filename inp = CE.handleJust isEncErr handleErr $ pa
           handleErr _ = bsError errh [(filePosition $ mkFString filename, ENotUTF8)]
 
 parseSrc' :: Bool -> ErrorHandle -> Flags -> String -> String ->
-            IO (CPackage, TimeInfo, [WMsg])
+            IO (ParsedPackage, TimeInfo, [WMsg])
 parseSrc' True errh flags filename inp = do
   -- Classic parser
   t <- getNow
@@ -389,14 +391,15 @@ parseSrc' True errh flags filename inp = do
   start flags DFparsed
   let lflags = LFlags { lf_is_stdlib = stdlibNames flags,
                         lf_allow_sv_kws = not outlaw_sv_kws_as_classic_ids }
-  case chkParse pPackage (lexStart lflags (mkFString filename) inp) of
+  let tokens = lexStart lflags (mkFString filename) inp
+  case chkParse pPackage tokens of
       Right pkg -> do t <- dump errh flags t DFparsed dumpnames pkg
                       let ws = classicWarnings pkg
-                      return (pkg, t, ws)
+                      return (ParsedPackage pkg [], t, ws)
       Left errs -> bsError errh errs
 parseSrc' False errh flags filename inp =
   -- BSV parser
-  bsvParseString errh flags filename (baseName $ dropSuf filename) inp
+  bsvParseSource errh flags filename (baseName $ dropSuf filename) inp
 
 chkParse :: Parser [Token] a -> [Token] -> Either [EMsg] a
 chkParse p ts =

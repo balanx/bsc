@@ -5,7 +5,7 @@ module Main_bsc(main, hmain) where
 import Prelude
 import System.Environment(getArgs, getProgName)
 import System.Process(runInteractiveProcess, waitForProcess)
-import System.Process(system)
+import System.Process(system, showCommandForUser)
 import System.Exit(ExitCode(ExitFailure, ExitSuccess))
 import System.FilePath(takeDirectory)
 import System.IO(hFlush, stdout, hPutStr, stderr, hGetContents, hClose, hSetBuffering, BufferMode(LineBuffering))
@@ -34,6 +34,7 @@ import SCC(scc)
 -- utility libs
 import ParseOp
 import PFPrint
+import Eval (NFData)
 import Util(headOrErr, fromJustOrErr, joinByFst, quote, fst3)
 import FileNameUtil(baseName, hasDotSuf, dropSuf, dirName, mangleFileName,
                     mkAName, mkVName, mkVPICName,
@@ -44,7 +45,7 @@ import FileNameUtil(baseName, hasDotSuf, dropSuf, dirName, mangleFileName,
                     objSuffix, useSuffix,
                     genFileName, createEncodedFullFilePath,
                     getFullFilePath, getRelativeFilePath)
-import FileIOUtil(writeFileCatch, readFileMaybe, removeFileCatch,
+import FileIOUtil(writeBinaryFileCatch, writeFileCatch, readFileMaybe, removeFileCatch,
                   readFilePath)
 import TopUtils
 import SystemCheck(doSystemCheck)
@@ -72,21 +73,25 @@ import Error(internalError, ErrMsg(..),
              ErrorHandle, initErrorHandle, setErrorHandleFlags,
              bsError, bsWarning, bsMessage,
              exitFail, exitOK, exitFailWith)
-import Position(noPosition, cmdPosition)
+import Position(noPosition, cmdPosition, prPosition)
 import CVPrint
 import Id
 import Backend
 import Pragma
-import VModInfo(VPathInfo, VPort)
+import VModInfo(VPathInfo, VPort, VModInfo(vFields), vf_name)
 import Deriving(derive)
 import SymTab
+import NativePorts (checkNativeIfcNames, checkNativeAliases)
+import Parser.BSV.CVParserCommon (ParsedPackage(..))
+import PortResolve (resolvePortTypes)
 import MakeSymTab(mkSymTab, cConvInst, getPackagesUsedInTypes)
 import TypeCheck(cCtxReduceIO, cTypeCheck, mergeCATFCaches)
 import PoisonUtils(mkPoisonedCDefn)
 import GenSign(genUserSign, genEverythingSign)
 import Simplify(simplify)
+import SpecArtifact(Definition(..), isNative)
 import ISyntax(IPackage(..), IModule(..), IATFCache, mergeIATFCaches,
-               IEFace(..), IDef(..), IExpr(..), fdVars)
+               IEFace(..), IDef(..), IExpr(..), fdVars, iToCT)
 import ISyntaxUtil(iMkRealBool, iMkLitSize, iMkString{-, itSplit -}, isTrue)
 import InstNodes(getIStateLocs, flattenInstTree)
 import IConv(iConvPackage, iConvDef)
@@ -94,12 +99,19 @@ import FixupDefs(fixupDefs, updDef)
 import ISyntaxCheck(tCheckIPackage, tCheckIModule)
 import ISimplify(iSimplify)
 import BinUtil(BinMap, HashMap, readImports, replaceImportedSignatures)
-import GenBin(genBinFile)
+import GenBin(encodeBinFile)
 import GenWrap(genWrap, WrapInfo(..))
 import GenFuncWrap(genFuncWrap, addFuncWrap)
 import GenForeign(genForeign)
-import IExpand(iExpand)
-import IExpandUtils(HeapData)
+import IExpand(iExpandWith)
+import IExpandUtils(HeapData, NativeRequest(..), NativeService(..), NativeImplementation(..))
+import qualified SpecPlan as SP
+import qualified PortBoundary as PB
+import qualified SpecWrap as SW
+import SpecWrap (findDef, rootDefinition, rootWires)
+import GenWrapUtils (modIdRename)
+import SpecKey (SpecKey(..), makeSpecKey)
+import SpecFiles (mergeVerilog)
 import ITransform(iTransform)
 import IInline(iInline)
 import IInlineFmt(iInlineFmt)
@@ -121,7 +133,7 @@ import AProofs(aCheckProofs)
 import ADropDefs(aDropDefs)
 import AOpt(aOpt)
 import AVerilog(aVerilog)
-import AVeriQuirks(aVeriQuirks)
+import AVeriQuirks(aVeriQuirks, aVeriQuirksStable)
 import VIOProps(VIOProps, getIOProps)
 import VFinalCleanup(finalCleanup)
 import Synthesize(aSynthesize)
@@ -311,7 +323,7 @@ compilePackage ::
     BinMap HeapData ->
     HashMap ->
     String ->
-    CPackage ->
+    ParsedPackage ->
     IO (Bool, BinMap HeapData, HashMap)
 compilePackage
     errh
@@ -320,7 +332,7 @@ compilePackage
     binmap0
     hashmap0
     name_orig -- String --
-    min@(CPackage pkgId _ _ _ _ _ _) = do
+    (ParsedPackage min@(CPackage pkgId _ _ _ _ _ _) headers) = do
 
     -- Set syntax mode for the compilation pipeline (error messages, printing, etc.)
     setSyntax (if hasDotSuf bscSrcSuffix name_orig then CLASSIC else BSV)
@@ -347,6 +359,8 @@ compilePackage
     -- Read imported signatures
     (mimp@(CPackage _ _ imps impsigs _ _ _), binmap, hashmap)
         <- readImports errh flags binmap0 hashmap0 min
+    let portNameErrors = checkNativeIfcNames mimp ++ checkNativeAliases mimp
+    unless (null portNameErrors) $ bsError errh portNameErrors
     when (hasDump flags DFimports) $
       let impsigs' = [ppReadable s |  (CImpSign _ _ s) <- impsigs]
       in mapM_ (putStr) impsigs'
@@ -354,7 +368,8 @@ compilePackage
     t <- dump errh flags tStart DFimports dumpnames mimp
 
     start flags DFopparse
-    mop <- parseOps errh mimp
+    parsed <- parseOps errh mimp
+    mop <- resolvePortTypes errh flags parsed headers
     t <- dump errh flags t DFopparse dumpnames mop
 
     -- Generate a global symbol table
@@ -409,23 +424,46 @@ compilePackage
 
     -- Reduce the contexts as far as possible
     start flags DFctxreduce
-    (mctx, pkgsUsedInCtxReduce, atfCacheFromCtxReduce) <- cCtxReduceIO errh flags symt11 mder
-    t <- dump errh flags t DFctxreduce dumpnames mctx
+    (mctx0, pkgsUsedInCtxReduce, atfCacheFromCtxReduce) <- cCtxReduceIO errh flags symt11 mder
+    t <- dump errh flags t DFctxreduce dumpnames mctx0
+
+    -- A native module may need provisos that its generated type does not
+    -- state, e.g. those of a generic child module. The type checker adds
+    -- them in one pass, children before parents, and returns the new types.
+    let natives = S.fromList [getIdBaseString i | CPragma (Pproperties i ps) <- defsOf mctx0,
+                                                  PPNativeModule {} <- ps]
+        defsOf (CPackage _ _ _ _ _ ds _) = ds
+        withTypes sigs (CPackage n e i is fs ds inc) =
+            let new = M.fromList [(getIdBaseString j, qt) | (j,qt) <- sigs]
+                sign (CValueSign (CDef j _ cs)) | Just qt <- M.lookup (getIdBaseString j) new =
+                    CValueSign (CDef j qt cs)
+                sign d = d
+            in CPackage n e i is fs (map sign ds) inc
+        typecheck = do
+            symt' <- mkSymTab errh mctx0
+            let minst' = cConvInst errh symt' mctx0
+            (mod', errs', used', cache', sigs) <- cTypeCheck errh flags natives symt' minst'
+            if null sigs then return (mctx0, symt', minst', (mod', errs', used', cache'))
+            else do
+                when (verbose flags) $
+                    putStrLnF ("native module provisos: " ++ ppReadable sigs)
+                -- The later passes see the new types.
+                let mctx' = withTypes sigs mctx0
+                symt'' <- mkSymTab errh mctx'
+                return (mctx', symt'', cConvInst errh symt'' mctx', (mod', errs', used', cache'))
 
     -- Rebuild the symbol table because CtxReduce has possibly changed
     -- the types of top-level definitions
     start flags DFsympostctxreduce
-    symt <- mkSymTab errh mctx
+    (mctx, symt, minst, (mod, tcErrors, pkgsUsedInCode, ctypeATFCache)) <- typecheck
     t <- dump errh flags t DFsympostctxreduce dumpnames symt
 
     -- Turn instance declarations into ordinary definitions
     start flags DFconvinst
-    let minst = cConvInst errh symt mctx
     t <- dump errh flags t DFconvinst dumpnames minst
 
     -- Type check and insert dictionaries
     start flags DFtypecheck
-    (mod, tcErrors, pkgsUsedInCode, ctypeATFCache) <- cTypeCheck errh flags symt minst
     --putStr (ppReadable mod)
     t <- dump errh flags t DFtypecheck dumpnames mod
 
@@ -482,9 +520,9 @@ compilePackage
             [(String, IExpr a)] ->
             (IPackage a) ->
             (IPackage a)
-        adjEnv env (IPackage i lps ps ds atfCache)
+        adjEnv env pkg@(IPackage {ipkg_name=i,ipkg_defs=ds})
                             | getIdString i == "Prelude" =
-                    IPackage i lps ps (map adjDef ds) atfCache
+                    pkg {ipkg_defs = map adjDef ds}
             where
                 adjDef (IDef i t x p) =
                     case lookup (getIdString (unQualId i)) env of
@@ -569,7 +607,68 @@ compilePackage
     --   doesn't update "alldefs"; this is likely OK because it is only used
     --   to build undefined values (in IExpand) and to insert RWires
     --   (in AAddSchedAssumps)
-    let gen :: (IPackage HeapData, Bool) -> [WrapInfo] -> IO (IPackage HeapData, Bool)
+    let declared = M.fromList [(i,(ts,vs,ps)) |
+                                 Pproperties i ps <- ipkg_pragmas imods, PPNativeModule ts vs <- ps]
+        -- An alias is one configuration of its target and keeps its attributes.
+        attributes ps = case [t | PPNativeAlias t <- ps] of
+            t:_ -> maybe [] (\(_,_,tps) -> tps) (M.lookup t declared)
+            [] -> ps
+        templates = M.map (\(ts,vs,ps) -> (ts,vs,filter ordinary (attributes ps))) declared
+        ordinary (PPNativeModule {}) = False
+        ordinary (PPNativeAlias {}) = False
+        ordinary _ = True
+        -- Native roots are elaborated in the order of -g.
+        nativeRoots = [(i,s) | g <- nub (genName flags), (i,s) <- M.toList templates,
+                        getIdQual i == getIdBase pkgId, generating, getIdBaseString i == g]
+    let bin_filename = putInDir (bdir flags) name binSuffix
+    plan <- SP.newPlan errh flags prefix templates (map mod_nm ordgens) imods (map fst binmods)
+    let build im =
+          -- Rebind environment queries to the defining package. Share
+          -- this lazy table across all specializations of the same owner.
+          let scope owner =
+                let childEnv = ("genPackageName",iMkString owner) : env
+                    imports = zip (map (adjEnv childEnv) binmods0) pkgsigs
+                    (_,defs) = fixupDefs im imports
+                in M.fromList [(i,e) | IDef i _ e _ <- defs]
+              owners = S.fromList (map getIdQualString (M.keys templates))
+              scopes = M.fromSet scope owners
+          in \service req decideName -> do
+            let pos = getPosition (specOwner (nrKey req))
+                owner = getIdQualString (specOwner (nrKey req))
+                described = fullKey (nrKey req) ++ " at " ++ prPosition (nrPosition req)
+                defs = scopes M.! owner
+                (mfile,mpkg,_) = dumpnames
+                dn = (mfile,mpkg,Just (getIdBaseString (specOwner (nrKey req))))
+            case PB.boundary flags internalSymt ("",S.empty) pos (iToCT (nrInterface req)) of
+              Left msg -> bsError errh [msg]
+              Right layout -> do
+                when (verbose flags) $ putStrLnF ("native ports: direct " ++ described)
+                (boundary,def) <- SW.direct errh flags internalSymt defs req decideName layout
+                info <- compileModule plan service errh boundary False flags dn prefix owner
+                           internalSymt defs elabATFCache def (Just decideName)
+                modName <- decideName
+                -- Conditional ports that do not exist for these actuals have
+                -- no pin. Their instances bind them to absent ports.
+                let pins = S.fromList [getIdBaseString (vf_name f) | f <- vFields info]
+                    absent = S.fromList [PB.pinPath p | p <- PB.pins layout,
+                                         S.notMember (getIdBaseString (PB.pinName p)) pins]
+                    rebind = PB.boundary flags internalSymt (modName,absent) pos (iToCT (nrInterface req))
+                layout' <- if S.null absent then return layout else
+                           either (\msg -> bsError errh [msg]) return rebind
+                return (NativeModule layout' info)
+    let root im (i,(ts,vs,pps)) = do
+            let def = findDef im i
+                wires = rootWires def vs
+            unless (null ts && length wires == length vs) $
+                bsError errh [(getPosition i, ESpecializationRoot (getIdBaseString i))]
+            let (seed,ifct,bind) = rootDefinition def (map snd wires)
+            (IDef _ _ e _,ok) <- compileCDefToIDef errh flags dumpnames symt im seed
+            unless ok (exitFail errh)
+            let body | null wires = bind e
+                     | otherwise = foldr (uncurry ILam) (IAps (bind e) [] [IVar v | (v,_) <- wires]) wires
+                req = NativeRequest (makeSpecKey i []) (getIdBaseString i) ifct wires body [] pps (getPosition i)
+            SP.generateRoot plan (build im) req
+        gen :: (IPackage HeapData, Bool) -> [WrapInfo] -> IO (IPackage HeapData, Bool)
         gen (im, !success) []  = return (im, success)
         gen (im, !success) (wi@(WrapInfo { mod_nm = i, wrapped_mod = i' }) : xs) = do
             let (mfile, mpkg, _) = dumpnames
@@ -581,9 +680,9 @@ compilePackage
                 ex_filt ex = do (CE.ErrorCall s) <- (CE.fromException ex)::(Maybe CE.ErrorCall)
                                 return s
                 def_comp = do
-                  def <- genModule errh wi fwrapper flags dumpnames'
+                  def <- compileModule plan (SP.forParent plan (build im) i) errh (SW.wrapped wi) fwrapper flags dumpnames'
                              prefix (getIdBaseString pkgId)
-                             internalSymt alldefs elabATFCache (getDef im i')
+                             internalSymt alldefs elabATFCache (getDef im i') Nothing
                   return (def, True)
                 ex_comp s = do
                   hFlush stdout >> hPutStr stderr s
@@ -625,12 +724,24 @@ compilePackage
             gen (im', success && ok && ok2) xs
 
 
-    (imodr, success) <- gen (imods, True) ordgens
+    (prepared, success) <- gen (imods, True) ordgens
+    -- As for a legacy root, -continue-after-errors goes on to the other
+    -- native roots after an error, which has already been reported.
+    let errorText ex = do (CE.ErrorCall s) <- (CE.fromException ex)::(Maybe CE.ErrorCall)
+                          return s
+        rootChecked r = CE.catchJust errorText (root prepared r >> return True) $ \s -> do
+            hFlush stdout >> hPutStr stderr s
+            unless (enablePoisonPills flags) $ exitFail errh
+            return False
+    rootsOk <- mapM rootChecked nativeRoots
+    -- Each root that was generated lists its RTL.
+    let roots = (if success then map mod_nm ordgens else []) ++
+                [i | ((i,_),True) <- zip nativeRoots rootsOk]
+        ok = success && and rootsOk
 
     t <- getNow
     -- Finally, generate interface files
     start flags DFwriteBin
-
     -- Generate the user-visible type signature
     (bi_sig, pkgsUsedInExports) <- genUserSign errh symt mctx
     -- Generate a type signature where everything is visible
@@ -644,9 +755,15 @@ compilePackage
         unusedWarns = [(getPosition pkg, WUnusedImport (pfpString pkg)) | pkg <- unusedPkgs]
     when (not (null unusedWarns)) $ bsWarning errh unusedWarns
 
-    -- Generate binary version of the internal tree .bo file
-    let bin_filename = putInDir (bdir flags) name binSuffix
-    genBinFile errh bin_filename bi_sig bo_sig imodr
+    -- Generate binary version of the internal tree .bo file. Importers
+    -- also need the poisoned definitions for G0088. A legacy root that
+    -- instantiates native modules may not be instantiated by an importer.
+    tops <- SP.legacyTops plan
+    let marked = prepared { ipkg_pragmas = ipkg_pragmas prepared ++
+                                [Pproperties i [PPNativeChildren] | i <- tops] }
+    when ((ok && not tcErrors) || enablePoisonPills flags) $
+        writeBinaryFileCatch errh bin_filename (encodeBinFile bi_sig bo_sig marked)
+    unless tcErrors $ SP.writeManifests plan roots
 
     -- Print one message for the two files
     let rel_binname = getRelativeFilePath bin_filename
@@ -660,12 +777,14 @@ compilePackage
     --     binmap' = ...
     --     hashmap' = ...
 
-    return (success && not tcErrors, binmap, hashmap)
+    return (ok && not tcErrors, binmap, hashmap)
 
 
-genModule ::
+compileModule :: (PPrint a, NFData a) =>
+    SP.Plan ->
+    NativeService ->
     ErrorHandle ->
-    WrapInfo ->
+    SW.Synthesis a ->
     Bool ->
     Flags ->
     DumpNames ->
@@ -675,12 +794,14 @@ genModule ::
     M.Map Id (IExpr HeapData) ->
     IATFCache ->
     IDef HeapData ->
-    IO (CDefn)
+    Maybe (IO String) ->   -- the final name of a native module
+    IO a
 
--- [IDef HeapData], VSchedInfo, VPathInfo, VWireInfo, [VFieldInfo], [VPort])
-genModule
+compileModule
+    plan
+    service
     errh
-    wi
+    wi0
     fwrapper
     flags0
     dumpnames
@@ -689,23 +810,26 @@ genModule
     symt
     alldefs
     atf_cache
-    def  =
+    def
+    finalName =
 
   do
-    let pps = wi_prags wi
+    let pps = SW.properties wi0
         def_pos = let (IDef i _ _ _) = def
                   in  getPosition i
     flags <- updateFlags errh def_pos [ s | PPoptions ss <- pps, s <- ss ] flags0
 
-    let modstr = getIdString (unQualId (mod_nm wi))
+    let -- A specialization is identified by its key until it is named.
+        described = maybe (getIdString (unQualId (SW.moduleId wi0)))
+                          (\(k,p) -> k ++ " at " ++ prPosition p) (nsContext service)
 
     when (verbose flags) $ putStrLnF ("*****")
-    when (showCodeGen flags || verbose flags) $ putStrLnF ("code generation for " ++ modstr ++ " starts")
+    when (showCodeGen flags || verbose flags) $ putStrLnF ("code generation for " ++ described ++ " starts")
     t <- getNow
 
     -- "run" it
     start flags DFexpanded
-    imod0 <- iExpand errh flags symt alldefs atf_cache fwrapper pps def
+    imod0 <- iExpandWith service (SW.ports wi0) errh flags symt alldefs atf_cache fwrapper pps def
     iMCheck flags symt imod0 "expanded"
     t <- dump errh flags t DFexpanded dumpnames imod0
     when (showIESyntax flags) (putStrLnF (show imod0))
@@ -737,6 +861,29 @@ genModule
     t <- dump errh flags t DFinline dumpnames imod_inline
     stats flags DFinline imod_inline
 
+    -- The body of a native module is complete, so its name is decided.
+    (wi,imod_named) <- case finalName of
+        Nothing -> return (wi0,imod_inline)
+        Just decide -> do
+            final <- decide
+            let i = setIdBaseString (SW.moduleId wi0) final
+            return (wi0 { SW.moduleId = i }, imod_inline { imod_name = modIdRename pps i })
+    let modstr = getIdString (unQualId (SW.moduleId wi))
+
+    -- Complete the child now. Its caller receives the actual schedule,
+    -- wire domains and combinational paths before it resumes expansion.
+    SP.checkInstances plan imod_named
+    let ready = [ i | IEFace i _ (Just (e, _)) _ _ _ <- ifc, isTrue e || isAlwaysRdy pps i ]
+    finishModule plan errh wi fwrapper flags dumpnames prefix srcName symt alldefs modstr ready imod_named
+
+finishModule :: (PPrint a, NFData a) => SP.Plan -> ErrorHandle -> SW.Synthesis a -> Bool -> Flags -> DumpNames ->
+                String -> String -> SymTab -> M.Map Id (IExpr HeapData) ->
+                String -> [Id] -> IModule HeapData -> IO a
+finishModule plan errh wi fwrapper flags dumpnames prefix srcName symt alldefs
+             modstr true_ifc_ids imod_inline = do
+    let pps = SW.properties wi
+    progArgs <- getArgs
+    t <- getNow
     start flags DFtransform
     let imod_trans = iTransform errh flags "__i" imod_inline
     iMCheck flags symt imod_trans "transform"
@@ -850,7 +997,7 @@ genModule
                     -- generate a .ba file, if requested
                     t <- if (genABin flags)
                          then writeABinSchedErr errh pps flags dumpnames t
-                                  prefix modstr srcName (orig_cqt wi)
+                                  prefix modstr srcName (SW.originalType wi)
                                   schedule_info amod_clean
                          else return t
                     exitFail errh
@@ -924,6 +1071,7 @@ genModule
 
     -- the amod doesn't change beyond this point
     let amod_final = amod_no_undet
+    identity <- SP.recordModule plan modstr amod_final
 
     -- save wireinfo
     let wireinfo = apkg_external_wires amod_final
@@ -953,7 +1101,7 @@ genModule
     (t, veriPortProps, vprog)
         <- if (backend flags == Just Verilog)
            then do (t', ips, v)
-                       <- genModuleVerilog
+                       <- genModuleVerilog identity
                              errh pps flags dumpnames t prefix modstr
                              blurb methodConflictBlurb methodConflictBVI
                              vPathInfo sched_info'' amod_final
@@ -961,8 +1109,8 @@ genModule
            else return (t, [], Nothing)
 
     t <- if (genABin flags)
-         then writeABin errh pps flags dumpnames t prefix
-                  modstr srcName (orig_cqt wi)
+         then writeABin identity errh pps flags dumpnames t prefix
+                  modstr srcName (SW.originalType wi)
                   sched_info'' methodConflict vPathInfo
                   amod_final vprog
          else return t
@@ -970,11 +1118,7 @@ genModule
     -- Wrapper generation
     start flags DFwrappergen
 
-    -- ids of value methods with constant True output
-    -- (any rdy signals in this list don't need to be wired up
-    -- in the wrapper; it can assume a value of 1)
-    let true_ifc_ids  = [ i | IEFace i _ (Just (e, t)) _ _ _ <- ifc, isTrue e || isAlwaysRdy pps i ]
-    def <- (deffun wi)
+    def <- (SW.finish wi)
                  fwrapper
                  wireinfo
                  (asi_v_sched_info schedule_info)
@@ -986,14 +1130,14 @@ genModule
 
     -- mainly because hypering the def will force any embedded exceptions
     t <- dump errh flags t DFwrappergen dumpnames def
-    return (def)
+    return def
 
 
-writeABin :: ErrorHandle -> [PProp] -> Flags -> DumpNames -> TimeInfo ->
+writeABin :: Definition -> ErrorHandle -> [PProp] -> Flags -> DumpNames -> TimeInfo ->
              String -> String -> String -> CQType ->
              AScheduleInfo -> MethodDumpInfo -> VPathInfo ->
              APackage -> Maybe VProgram -> IO (TimeInfo)
-writeABin errh pps flags dumpnames t prefix modstr srcName oqt
+writeABin identity errh pps flags dumpnames t prefix modstr srcName oqt
           sched_info methodConflict vPathInfo amod vprog =
     do
        start flags DFwriteABin
@@ -1017,6 +1161,7 @@ writeABin errh pps flags dumpnames t prefix modstr srcName oqt
            modinfo = ABinModInfo {
                           abmi_path = prefix,
                           abmi_src_name = srcName,
+                          abmi_identity = identity,
                           --abmi_time = now,
                           abmi_apkg        = amod_for_abin,
                           abmi_aschedinfo  = sched_info,
@@ -1064,7 +1209,7 @@ writeABinSchedErr errh pps flags dumpnames t prefix modstr srcName oqt
 -- ===============
 -- genModuleVerilog
 
-genModuleVerilog :: ErrorHandle
+genModuleVerilog :: Definition -> ErrorHandle
                  -> [PProp]
                  -> Flags
                  -> DumpNames
@@ -1080,7 +1225,7 @@ genModuleVerilog :: ErrorHandle
                  -> IO (TimeInfo,
                         [VPort],   -- port properties for the import-BVI
                         VProgram)  -- generated Verilog
-genModuleVerilog errh pprops flags dumpnames time0 prefix moduleName
+genModuleVerilog identity errh pprops flags dumpnames time0 prefix moduleName
                  blurb methodConflictBlurb methodConflictBVI vPathInfo scheduleInfo
                  atsPackage =
     do
@@ -1160,7 +1305,9 @@ genModuleVerilog errh pprops flags dumpnames time0 prefix moduleName
 
        -- Transform to adapt to Verilog quirks
        start flags DFveriquirks
-       let aqmod = aVeriQuirks flags asynmod
+       let quirks | isNative identity = aVeriQuirksStable
+                  | otherwise = aVeriQuirks
+           aqmod = quirks flags asynmod
        -- this check is too strict on plus operator output size
        -- XXX fix the check, don't disable it
        when (not (keepAddSize flags))
@@ -1185,7 +1332,9 @@ genModuleVerilog errh pprops flags dumpnames time0 prefix moduleName
        -- Generate Verilog
        start flags DFverilog
        -- This is monadic because it can report an error
-       vprog0 <- aVerilog errh flags pprops aumod ff_map
+       -- A native module's ports are commented by direction (see AVerilog).
+       let native = [PPNativeModule [] [] | isNative identity]
+       vprog0 <- aVerilog errh flags (native ++ pprops) aumod ff_map
        t <- dump errh flags t DFverilog dumpnames vprog0
 
        -- Remove dollar signs from Verilog identifiers
@@ -1197,7 +1346,7 @@ genModuleVerilog errh pprops flags dumpnames time0 prefix moduleName
 
        -- Write the Verilog files
        start flags DFwriteVerilog
-       vfilenames <- writeVerilog errh flags prefix
+       vfilenames <- writeVerilog identity errh flags prefix
                          blurb methodConflictBlurb methodConflictBVI ioprops vPathInfo
                          vprog
        t <- dump errh flags t DFwriteVerilog dumpnames vfilenames
@@ -1209,10 +1358,10 @@ genModuleVerilog errh pprops flags dumpnames time0 prefix moduleName
 
 
 -- Write a Verilog program to file (along with its use file)
-writeVerilog :: ErrorHandle -> Flags -> String ->
+writeVerilog :: Definition -> ErrorHandle -> Flags -> String ->
                 [String] -> [String] -> [String] -> VIOProps -> VPathInfo ->
                 VProgram -> IO ([VFileName])
-writeVerilog errh flags prefix
+writeVerilog identity errh flags prefix
              blurb methodConflictBlurb methodConflictBVI ioprops vPathInfo
              vprog =
     do
@@ -1230,15 +1379,18 @@ writeVerilog errh flags prefix
        let useNameRel = dropSuf vNameRel ++ "." ++ useSuffix
            useName = dropSuf (vfnString vName) ++ "." ++ useSuffix
 
-       -- Comments at the top of the Verilog file
+       -- Comments at the top of the Verilog file. A native module also
+       -- names its key, for the reader only.
        let pathInfoBlurb = lines (pp80 vPathInfo)
            ioblurb = "" : "Ports:" : lines (pp80 ioprops)
-           comment = commentV (blurb ++ methodConflictBlurb ++ methodConflictBVI ++
-                               ioblurb ++
-                               pathInfoBlurb ++ [""])
+           (comment,details) = commentV blurb (methodConflictBlurb ++ methodConflictBVI ++
+                                               ioblurb ++ pathInfoBlurb ++ [""])
+           key = case identity of
+                   Native k _ -> "// key: " ++ k ++ "\n"
+                   Legacy _ -> ""
 
        -- The contents of the Verilog file
-       let vstring = comment ++ pp80 vprog
+       let vstring = comment ++ key ++ details ++ pp80 vprog
 
        writeVFileCatch errh flags vName vstring
        unless (quiet flags) $ putStrLnF ("Verilog file created: " ++ vNameRel)
@@ -1262,7 +1414,7 @@ writeVFileCatch errh flags (VFileName fn) s = do
     writeFileCatch errh fn s'
     let applyFilter :: String -> IO ()
         applyFilter command = do
-          let cmdstr = command ++ " " ++ fn
+          let cmdstr = command ++ " " ++ showCommandForUser fn []
           when (verbose flags) $
             unless (quiet flags) $ putStrLnF ("Executing Verilog filter " ++ quote cmdstr)
           code <- system cmdstr
@@ -1853,6 +2005,7 @@ vLink :: ErrorHandle -> Flags ->
 vLink errh flags topmod_name vfilenames0 afilenames cfilenames = do
     tStart <- getNow
     let t = tStart
+    vfilenames <- map VFileName <$> mergeVerilog errh (map vfnString vfilenames0)
 
     -- XXX (file, package, module) names for %-substitution in dump filenames
     let dumpnames = (Nothing, Nothing, Nothing)
@@ -1963,7 +2116,6 @@ vLink errh flags topmod_name vfilenames0 afilenames cfilenames = do
         else return (t, [])
     let vfilenames = vfilenames0  ++ gen_vfilenames
 -}
-    let vfilenames = vfilenames0
 
     -- generate files for the foreign functions
     start flags DFcompileVPI
@@ -2015,7 +2167,7 @@ vSimLink errh flags toplevel prefix vfiles ofiles = do
                 pathlibs ++
                 veriflags ++
                 veriFiles bsdir ++
-                (map vfnString vfiles) ++
+                [showCommandForUser (vfnString f) [] | f <- vfiles] ++
                 ofiles)
         cmd = unwords (build_script : args)
     when (verbose flags) $ putStrLnF ("exec: " ++ cmd)
@@ -2202,7 +2354,7 @@ compileCDefToIDef errh flags dumpnames symt ipkg def =
     t <- dump errh flags t DFwrapper_ctxreduce dumpnames cpkg_ctx
 
     start flags DFwrapper_typecheck
-    (cpkg_chk, tcErrors, _usedPkgs, _wrapperATFCache) <- cTypeCheck errh flags symt cpkg_ctx
+    (cpkg_chk, tcErrors, _usedPkgs, _wrapperATFCache, _) <- cTypeCheck errh flags S.empty symt cpkg_ctx
     t <- dump errh flags t DFwrapper_typecheck dumpnames cpkg_chk
 
     start flags DFwrapper_simplified

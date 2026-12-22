@@ -5,8 +5,10 @@ module TypeCheck(cTypeCheck,
                  CATFCache, mergeCATFCaches
                 ) where
 
+import Data.Char(isAlphaNum)
 import Data.List
-import Data.Maybe(catMaybes)
+import Data.Maybe(catMaybes, fromMaybe, isJust)
+import Data.Graph(stronglyConnComp, flattenSCC)
 import Control.Monad(when)
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -18,6 +20,7 @@ import Error(internalError, EMsg, WMsg, ErrMsg(..),
 import ContextErrors
 import Flags(Flags, enablePoisonPills, allowIncoherentMatches)
 import CSyntax
+import CType(isGeneratedTVar, tVarKind)
 import PoisonUtils
 import Type
 import Subst
@@ -28,14 +31,20 @@ import TCheck
 import CtxRed
 import SymTab
 import Assump
+import Pred(predToCPred)
 import CSubst(cSubstN)
-import CFreeVars(getFVC, getFTCC)
+import CFreeVars(getFVC, getFTCC, getFVD, fvSetToFreeVars)
+import MakeSymTab(convCQType)
+import Scheme(quantify)
 import Util(separate, apFst, quote)
 
-cTypeCheck :: ErrorHandle -> Flags -> SymTab -> CPackage ->
-             IO (CPackage, Bool, S.Set Id, CATFCache)
-cTypeCheck errh flags symtab (CPackage name exports imports impsigs fixs defns includes) = do
-    (typecheckedDefns, typeWarns, usedPkgs, haveErrors, atfCache) <- tiDefns errh symtab flags defns
+-- Missing provisos of the native modules named in the set are returned
+-- instead of reported (see tiExpl).
+cTypeCheck :: ErrorHandle -> Flags -> S.Set String -> SymTab -> CPackage ->
+             IO (CPackage, Bool, S.Set Id, CATFCache, [(Id,CQType)])
+cTypeCheck errh flags natives symtab (CPackage name exports imports impsigs fixs defns includes) = do
+    (typecheckedDefns, typeWarns, usedPkgs, haveErrors, atfCache, inferred) <-
+        tiDefns errh symtab flags natives defns
 
     -- Issue type warnings
     when (not (null typeWarns)) $ bsWarning errh typeWarns
@@ -43,21 +52,39 @@ cTypeCheck errh flags symtab (CPackage name exports imports impsigs fixs defns i
     return (CPackage name exports imports impsigs fixs typecheckedDefns includes,
             haveErrors,
             usedPkgs,
-            atfCache)
+            atfCache,
+            inferred)
 
 
--- type check top-level definitions in parallel (since they are independent)
-tiDefns :: ErrorHandle -> SymTab -> Flags -> [CDefn] ->
-           IO ([CDefn], [WMsg], S.Set Id, Bool, CATFCache)
-tiDefns errh s flags ds = do
+-- Type check the top-level definitions. They are independent, except that
+-- a native module may need provisos that its generated type does not state,
+-- e.g. those of a generic child module (see tiExpl). The native modules are
+-- checked first, children before parents: the provisos recorded for one are
+-- added to its type, in the symbol table as well, before its parents are
+-- checked. One pass covers a chain of any depth. The types of the native
+-- modules that gained provisos are returned.
+tiDefns :: ErrorHandle -> SymTab -> Flags -> S.Set String -> [CDefn] ->
+           IO ([CDefn], [WMsg], S.Set Id, Bool, CATFCache, [(Id,CQType)])
+tiDefns errh s0 flags natives ds = do
   let ai = allowIncoherentMatches flags
-  let checkDef d = (defErr, warns, usedPkgs, atfCache)
-        where ti_res = runTI flags ai s $ tiOneDef d
-              (warns, usedPkgs, atfCache) = (tiWarnings ti_res, tiUsedPackages ti_res, tiATFCache ti_res)
+  let nativeId (CValueSign (CDef i _ _)) | S.member (getIdBaseString i) natives = Just i
+      nativeId _ = Nothing
+      checkWith infer s d = runTI flags ai s $ do
+                  setInferTarget (if infer then nativeId d else Nothing)
+                  checked <- tiOneDef d
+                  checkNativeInference (getFree checked)
+                  return checked
+      indexed = zip [0 :: Int ..] ds
+      (s, nativeResults, signatures) =
+          inferNatives nativeId checkWith s0 [(k,d) | (k,d) <- indexed, isJust (nativeId d)]
+      check = checkWith True s
+      summarize ti_res = (defErr, warns, usedPkgs, atfCache)
+        where (warns, usedPkgs, atfCache) = (tiWarnings ti_res, tiUsedPackages ti_res, tiATFCache ti_res)
               defErr = case tiResult ti_res of
                           (Left emsgs)  -> Left emsgs
                           (Right cdefn) -> rmFreeTypeVars cdefn
-  let (checks, wss, pkgss, atfCaches) = unzip4 (map checkDef ds)
+  let results = [fromMaybe (check d) (M.lookup k nativeResults) | (k,d) <- indexed]
+  let (checks, wss, pkgss, atfCaches) = unzip4 (map summarize results)
   let (errors, ds') = apFst concat $ separate checks
   let have_errors = not (null errors)
   let mkErrorDef (Left _)  (CValueSign (CDef i t _)) = Just (mkPoisonedCDefn i t)
@@ -67,7 +94,7 @@ tiDefns errh s flags ds = do
       mkErrorDef (Right _) _ = Nothing
   let error_defs = catMaybes (zipWith mkErrorDef checks ds)
   let (double_error_msgs, error_defs') =
-          apFst concat $ separate $ map (\(x,_,_,_) -> x) (map checkDef error_defs)
+          apFst concat $ separate $ map (\(x,_,_,_) -> x) (map (summarize . check) error_defs)
   -- Accumulate all used packages (only from the first round, poison pills don't use new symbols)
   let allUsedPkgs = S.unions pkgss
   let mergedATFCache = foldl mergeCATFCaches M.empty atfCaches
@@ -75,16 +102,90 @@ tiDefns errh s flags ds = do
   when ((not (null double_error_msgs)) || (have_errors && not (enablePoisonPills flags))) $
       bsError errh (nub errors) -- the underyling error should be in errors
   when (have_errors && enablePoisonPills flags) $ bsErrorNoExit errh errors
-  return (ds' ++ error_defs', concat wss, allUsedPkgs, have_errors, mergedATFCache)
+  return (ds' ++ error_defs', concat wss, allUsedPkgs, have_errors, mergedATFCache, signatures)
+
+-- Check the native modules children first, by the strongly connected
+-- components of their references. A component is checked again after its
+-- recorded provisos are added, until it records none. Provisos that cannot
+-- be added, or keep coming back, are reported by a check without inference.
+inferNatives :: (CDefn -> Maybe Id) -> (Bool -> SymTab -> CDefn -> TIResult CDefn) ->
+                SymTab -> [(Int,CDefn)] -> (SymTab, M.Map Int (TIResult CDefn), [(Id,CQType)])
+inferNatives nativeId checkWith s0 nds = foldl component (s0, M.empty, []) sccs
+  where
+    names = S.fromList [getIdBaseString i | (_,d) <- nds, Just i <- [nativeId d]]
+    refs (CValueSign def) = [n | v <- fvSetToFreeVars (getFVD def),
+                                 let n = getIdBaseString v, S.member n names]
+    refs _ = []
+    sccs = stronglyConnComp [((k,d), getIdBaseString i, refs d) | (k,d) <- nds, Just i <- [nativeId d]]
+    component (s, rs, sigs) scc = settle (8 :: Int) s (flattenSCC scc) sigs
+      where
+        settle n s' members sigs' =
+          let checked = [(k, checkWith True s' d) | (k,d) <- members]
+              found = concat [tiInferred r | (_,r) <- checked]
+              members' = [(k, addProvisos found d) | (k,d) <- members]
+              grown = [d' | ((_,d),(_,d')) <- zip members members', signature d /= signature d']
+              finish s'' results sigs'' = (s'', foldr (uncurry M.insert) rs results, sigs'')
+          in if null found then finish s' checked sigs'
+             else if null grown || n == 0
+             then finish s' [(k, checkWith False s' d) | (k,d) <- members] sigs'
+             else settle (n - 1) (foldl updateSignature s' grown) members'
+                         ([(i,qt) | CValueSign (CDef i qt _) <- grown] ++
+                          [sig | sig@(i,_) <- sigs', i `notElem` [j | CValueSign (CDef j _ _) <- grown]])
+    signature (CValueSign (CDef _ qt _)) = Just qt
+    signature _ = Nothing
+
+-- Add the provisos recorded for a native module to its type.
+addProvisos :: [(Id,[CPred])] -> CDefn -> CDefn
+addProvisos found d@(CValueSign (CDef j (CQType ps t) cs))
+  | new@(_:_) <- concat [qs | (i,qs) <- found, getIdBaseString i == getIdBaseString j] =
+      CValueSign (CDef j (CQType (ps ++ (nub (readableTyVars d new) \\ ps)) t) cs)
+addProvisos _ d = d
+
+-- Give the symbol table the new type of a native module.
+updateSignature :: SymTab -> CDefn -> SymTab
+updateSignature s (CValueSign (CDef j qt _))
+  | Just (VarInfo k (v :>: _) dep pkg) <- findVar s j, Right q <- convCQType s qt =
+      addVarsUQ s [(v, VarInfo k (v :>: quantify (tv q) q) dep pkg)]
+updateSignature s _ = s
 
 nullAssump :: [Assump]
 nullAssump = []
+
+-- The provisos recorded for a native module become part of its type. Name
+-- the type variables generated for them after their kind, skipping any
+-- name that occurs in the definition.
+readableTyVars :: CDefn -> [CPred] -> [CPred]
+readableTyVars d ps = [CPred c (apSub sub ts) | CPred c ts <- ps]
+  where
+    text = show d
+    fresh = nub [v | CPred _ ts <- ps, v <- tv ts, isGeneratedTVar v]
+    prefix v = case tv_kind v of
+                 KNum -> "n"
+                 KStr -> "s"
+                 _ -> "t"
+    pick used v = head [n | k <- [1 :: Int ..], let n = prefix v ++ show k,
+                            S.notMember n used, not (occursName n text)]
+    step used v = let n = pick used v in (S.insert n used, (v, n))
+    sub = mkSubst [(v, TVar (tVarKind (setIdBaseString (tv_name v) n) (tv_kind v)))
+                  | (v, n) <- snd (mapAccumL step S.empty fresh)]
+
+-- Whether the name occurs as a whole identifier in the text.
+occursName :: String -> String -> Bool
+occursName n = go ' '
+  where
+    go prev rest@(c:cs) = (not (identChar prev) && n `isPrefixOf` rest &&
+                           not (identChar (head (drop (length n) rest ++ " ")))) || go c cs
+    go _ [] = False
+    identChar c = isAlphaNum c || c `elem` "_$'"
 
 tiOneDef :: CDefn -> TI CDefn
 tiOneDef d@(CValueSign (CDef i t s)) = do
         --trace ("TC " ++ ppReadable i) $ return ()
         (rs, ~(CLValueSign d' _)) <- tiExpl nullAssump (i, t, s, [])
-        checkTopPreds (Just i) d rs
+        -- A native module records the provisos it still needs (see tiExpl).
+        infer <- if null rs then return False else inferringFor i
+        if infer then recordInferred (nub (map (predToCPred . toPred) rs))
+        else checkTopPreds (Just i) d rs
         s <- getSubst'
         clearSubst
         return (CValueSign (apSub s d'))

@@ -89,6 +89,8 @@ instance (FShow a) => FShow (Vector n a)
             elements = Vector.foldr insertSpace (fshow "") fmts
         in  $format "<V " elements " >"
 
+instance (Flip__ a b) => Flip__ (Vector n a) (Vector n b) where {}
+
 --@ A vector is a Functor: it can be mapped over.
 instance Functor (Vector n) where
   fmap = map

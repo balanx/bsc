@@ -1,0 +1,26 @@
+# Name clashes (syntax.md 4.3, 5.1)
+#
+# Baseline: behaviour of the current BSC that the new syntax relies on.
+# Tests of the new syntax are added here.
+
+# An output port and an internal instance with the same name
+compile_verilog_fail_error E3bClash.bsv G0027 2
+
+# On an instance name clash BSC silently renames the later instance,
+# here the user's instance
+compile_verilog_pass E18a.bsv
+if { $vtest == 1 } {
+    find_regexp mkInstName.v {reg \[7 : 0\] r_reg;}
+    find_regexp mkInstName.v {reg \[7 : 0\] r_reg_1;}
+}
+
+# A port and a sub-interface port that flatten to the same name
+compile_verilog_fail_error E18b.bsv T0017
+
+# Instances created in a loop are named by index, without a warning
+compile_verilog_pass E19Dedup.bsv
+if { $vtest == 1 } {
+    find_regexp mkDedup.v {reg \[7 : 0\] r_0;}
+    find_regexp mkDedup.v {reg \[7 : 0\] r_1;}
+    find_regexp mkDedup.v {reg \[7 : 0\] r_2;}
+}

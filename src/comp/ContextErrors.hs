@@ -7,6 +7,7 @@ module ContextErrors (
 
 import Data.List
 import qualified Data.Set as S
+import Data.Maybe(isJust)
 import Control.Monad(when)
 
 import Position
@@ -21,11 +22,11 @@ import TCMisc
 import Unify
 
 import FStringCompat (FString, mkFString, getFString)
-import Id(Id, mkId)
+import Id(Id, mkId, getIdBaseString)
 import PreIds
 import CSyntax
 import Util(separate, concatMapM, quote, headOrErr, toMaybe, boolCompress)
-import CType(typeclassId, isTNum, getTNum)
+import CType(typeclassId, isTNum, getTNum, isTVar)
 
 --import Debug.Trace
 
@@ -80,7 +81,14 @@ handleContextReduction mid pos vps =
                      then vps_reduced_nicenames
                      else is_mod_arrow_vps
 
-       emsgs <- mapM (handleContextReduction' mid pos) err_vps
+       -- Flipped#(t) leaves a predicate on Flip__ for each direction.
+       -- Report the type once.
+       let flipped (VPred _ (PredWithPositions (IsIn (Class { name = CTypeclass cid }) [a,b]) _), _)
+             | isFlipClass cid = Just (pfpString (if isTVar a then b else a))
+           flipped _ = Nothing
+           err_vps' = nubBy (\x y -> isJust (flipped x) && flipped x == flipped y) err_vps
+
+       emsgs <- mapM (handleContextReduction' mid pos) err_vps'
 
        errs "handleContextReduction" emsgs
 
@@ -170,6 +178,13 @@ handleContextReduction' mid pos
           [TCon (TyStr name _), t, _] -> return $ handleCtxRedWrapField mid pos p name t
           _ -> internalError("handleContextReduction': " ++
                              "WrapField instance contains wrong number of types")
+    -- Flipped#(t) of a type t that is not an interface of native ports
+    | isFlipClass cid =
+        case ts of
+          [a, b] -> return (pos, ENativeFlipped (pfpString (if isTVar a then b else a))
+                                   (filterPositions pos (getVPredPositions (fst p))))
+          _ -> internalError("handleContextReduction': " ++
+                             "Flip__ instance contains wrong number of types")
 
 --  | cid == idLiteral =
 --  | cid == idRealLiteral =
@@ -177,6 +192,9 @@ handleContextReduction' mid pos
 
 handleContextReduction' mid pos p =
     return (defaultContextReductionErr pos p)
+
+isFlipClass :: Id -> Bool
+isFlipClass cid = getIdBaseString cid == "Flip__"
 
 -- --------------------
 
@@ -769,6 +787,7 @@ handleWeakCtxPrimPort pos _ _ (pwp, _) =
 handleAmbiguousContext :: Position -> [TyVar] -> [VPred] -> TI a
 handleAmbiguousContext pos amb_vars vps =
     do
+       checkNativeInference amb_vars
        -- Remove duplicates and implied predicates
        vps' <- removeImpliedPreds [] [] vps
 
@@ -1016,7 +1035,12 @@ earlyContextReduction pos ps =
     let try_pred p = do isReducible <- isReduciblePred p
                         return (p, isReducible)
     rs <- mapM try_pred ps
-    let err_preds = map fst (filter (not . snd) rs)
+    -- In a native module, a proviso on its type variables may still be
+    -- added to the module's type (see tiExpl).
+    target <- inferTarget
+    outer <- getOuterBoundTVs
+    let late p = isJust target && any (`elem` outer) (tv p)
+        err_preds = [p | (p,False) <- rs, not (late p)]
     when (not (null err_preds)) $
         handleContextReduction Nothing pos err_preds
 

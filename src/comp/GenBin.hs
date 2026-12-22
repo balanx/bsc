@@ -1,6 +1,7 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# OPTIONS_GHC -Werror -fwarn-incomplete-patterns #-}
-module GenBin(genBinFile, readBinFile, currentBinFile, binImports) where
+module GenBin(encodeBinFile, readBinFile,
+              currentBinFormat, currentBinFile, binImports) where
 
 import Control.Monad(when)
 import System.IO(withBinaryFile, IOMode(ReadMode))
@@ -14,12 +15,12 @@ import Position
 import Pragma
 import Error(internalError, ErrMsg(..), ErrorHandle, bsError)
 import Id (Id)
+import PreIds (idBits)
 import ISyntax
 import ISyntaxUtil(icUndet)
 import CSyntax
 import Undefined(UndefKind(UNoMatch))
 import BinData
-import FileIOUtil(writeBinaryFileCatch)
 import PFPrint
 
 import Debug.Trace
@@ -31,7 +32,7 @@ doTrace = elem "-trace-genbin" progArgs
 -- .bo file tag -- change this whenever the .bo format changes
 -- See also GenABin.header
 header :: [Byte]
-header = B.unpack $ TE.encodeUtf8 $ T.pack "bsc-bo-20261220-1"
+header = B.unpack $ TE.encodeUtf8 $ T.pack "bsc-bo-20261220-2"
 
 headerBS :: B.ByteString
 headerBS = B.pack header
@@ -61,10 +62,8 @@ binImports bytes
         in map fst deps
     | otherwise = []  -- Depend.checkPackage reports the incompatible file
 
-genBinFile :: ErrorHandle ->
-              String -> CSignature -> CSignature -> IPackage a -> IO ()
-genBinFile errh fn bi_sig bo_sig ipkg =
-    writeBinaryFileCatch errh fn (header ++ encode (BinPackage bi_sig bo_sig ipkg))
+encodeBinFile :: CSignature -> CSignature -> IPackage a -> [Byte]
+encodeBinFile bi_sig bo_sig ipkg = header ++ encode (BinPackage bi_sig bo_sig ipkg)
 
 readBinFile :: ErrorHandle -> String -> B.ByteString ->
                IO (CSignature, CSignature, IPackage a, String)
@@ -108,11 +107,12 @@ instance Bin CFixity where
 
 instance Bin CDefn where
     writeBytes (Ctype ik is t) = do putI 0; toBin ik; toBin is; toBin t
-    -- drop derivings because we don't derive after reading .bo
     writeBytes (Cdata vis ik vs ocs cs _) =
         do putI 1; toBin vis; toBin ik; toBin vs; toBin ocs; toBin cs
-    writeBytes (Cstruct vis st ik is fs _) =
+    -- Retain only the layout guarantee needed by port expansion.
+    writeBytes (Cstruct vis st ik is fs ds) =
         do putI 2; toBin vis; toBin st; toBin ik; toBin is; toBin fs
+           toBin (CTypeclass idBits `elem` ds)
     writeBytes (Cclass incoh ps ik is deps ats fs) =
         do putI 3; toBin incoh; toBin ps; toBin ik; toBin is; toBin deps; toBin ats; toBin fs
     writeBytes (Cforeign n cqt fn ports ni) =
@@ -145,7 +145,8 @@ instance Bin CDefn where
                               ik <- fromBin
                               is <- fromBin
                               fs <- fromBin
-                              return (Cstruct vis st ik is fs [])
+                              standard <- fromBin
+                              return (Cstruct vis st ik is fs [CTypeclass idBits | standard])
                      3  -> do when doTrace $ traceM ("Cclass")
                               incoh <- fromBin
                               ps <- fromBin

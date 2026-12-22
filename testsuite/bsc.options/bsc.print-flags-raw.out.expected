@@ -132,5 +132,8 @@ Flags {
 	vsim = Nothing,
 	warnActionShadowing = True,
 	warnMethodUrgency = True,
+	warnUnreadInstanceOutput = False,
+	specializationMaxDepth = 64,
+	specializationWarnLimit = 64,
 	warnUndetPred = False
 }

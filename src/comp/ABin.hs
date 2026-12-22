@@ -18,6 +18,7 @@ module ABin (ABin(..),
 import Data.Maybe(isNothing)
 import PPrint
 import Id(Id)
+import SpecArtifact(Definition)
 import Position(Position)
 import Pragma(PProp)
 import CType(CQType)
@@ -48,6 +49,8 @@ data ABinModInfo =
         abmi_path :: String,
         -- the name of the BSV package which defined this module
         abmi_src_name :: String,
+        -- the definition the module was generated from
+        abmi_identity :: Definition,
         -- time when BSC was called to compile the .ba
         --abmi_time :: ClockTime,
         abmi_apkg :: APackage,
@@ -113,7 +116,7 @@ instance PPrint ABin where
 
 
 instance PPrint ABinModInfo where
-    pPrint d p (ABinModInfo path srcName apkg aschedinfo pps oqt mi pathinfo flags vprog) =
+    pPrint d p (ABinModInfo path srcName _ apkg aschedinfo pps oqt mi pathinfo flags vprog) =
         text "path:" <+> text path $+$
         text "package:" <+> text srcName $+$
         pPrint d 0 apkg $+$

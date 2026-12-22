@@ -12,6 +12,9 @@ testrun.html
 *.bo
 *.ba
 
+# Python bytecode of the test scripts
+__pycache__/
+
 # C/C++ objects
 *.o
 *.so
@@ -22,9 +25,12 @@ vpi_*.c
 vpi_*.h
 
 # Generated Verilog with standard names
+*.vlist
 mk*.v
 sys*.v
 module_*.v
+# Port headers written by the Bluetcl expandPorts script
+*.got.vh
 
 # Generated Bluesim with standard names
 mk*.h
