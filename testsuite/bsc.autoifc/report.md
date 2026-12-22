@@ -303,11 +303,16 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 | 3 | 成对的方向变体多：`readInput`/`readOutput`、`inputSink`/`outputSink`、`inputEndpoint`/`outputEndpoint`、`exposeInput`/`exposeOutput`、`absentInput`/`absentOutput` | `Prelude.bs` | 用类型类或统一的端点类型合并 | 低 |
 | 4 | 死代码：`NativePorts.Access` 的 `Reading` 从未被构造，`portExtent` 中对它的分支是删除读取检查后留下的 | [`NativePorts.portExtent`](../../src/comp/NativePorts.hs) | 删除 `Access`，`portExtent` 只保留驱动的情形 | 低 |
 
-### 2.2 特性拆分提交（记录，提交时处理）
+### 2.2 可选改进（记录，确认需要时再做）
+
+- **原生模块中间信号的编号。** `变量名__h编号`、`表达式名___d编号`、`表达式名__q编号` 中的编号是展开器的堆单元号或定义计数，数值大，与该信号无关的改动也会让它移动，见 [syntax.md §5.1](syntax.md#51-端口寄存器和名字)。可在生成 RTL 前，只对原生模块把编号改为同名信号在模块内按固定顺序编排的小序号，如 `low__h264` 改为 `low__1`，保留 `__` 以免与用户的名字冲突。名字更短，编号只在同名信号的个数或顺序改变时才变。代价是一个改名处理和冲突检查，原生模块的 RTL 一次性改名，原生与老语法模块的命名从此不同。bsc.autoifc 中按 `___d[0-9]+` 匹配名字的两处检查不受影响。
+- **上游老语法的 `__q` 编号在 `-u` 联编时不确定。** 老语法模块用 `aVeriQuirks`，`__q` 编号跟随字符串的登记顺序；同一个 `L.bsv`，单独编译与经 `bsc -u` 先编译依赖时生成的 `mkL.v` 中 `__q1`、`__q2` 对调（[impl.md](impl.md) 的"写出"一段）。这是上游已有的行为，不属于新语法；要修可让老语法也按拼写排序，但会改变上游部分期望文件中的编号。
+
+### 2.3 特性拆分提交（记录，提交时处理）
 
 - 特性按主题（基本端口、组合接口、条件端口、独立生成）和命名分别提交。拆分要改写提交历史，提交前先征得同意。
 
-### 2.3 编译性能（研究中，不改代码）
+### 2.4 编译性能（研究中，不改代码）
 
 - 前端随模块规模超线性增长，老语法同样如此。单个模块含 N 个实例或规则时，不带 `-v` 的实测（`-v` 自身的统计会使耗时翻倍）：
 
@@ -353,7 +358,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
   - 多进程方案不能每个 key 开一个进程：每块约 7 ms，而每个进程要先做 0.3–0.4 s 的包前端。要用常驻的工作进程池，每个进程只做一次前端、连续处理多个 key；按 8 个工作进程估计，16 × 16 约 0.9 s，2.7×。进程内多线程开销最小、最接近上限，但有驻留顺序和全局状态的问题。
 - 并行方案（按上限估计）：S0 各综合根分别编译，用 `make -j`，不改编译器；S1 后端异步，1.06–1.2×；S2 展开串行、调度和后端并行，1.06–1.44×；S3 子树并行展开，1.14–3.1×（以上为 33–73 个模块的合成设计；由大量不同小模块分层组成的设计见上表，可达 4–6×）；P4 多进程具体化，子模块交给独立进程，父模块读 `.ba`。`Ord Id` 按驻留编号比较，进程内多线程会使驻留顺序不确定。已有三处输出与驻留顺序无关：`.bo` 中的关联类型缓存和字典绑定，以及原生模块 RTL 中 `__q` 临时信号的编号；其余按 `Id` 排序或遍历的输出没有逐一排查，所以进程内并行（S1–S3）代价很高。多进程（S0、P4）各有自己的驻留表，不受影响；输出文件已是先写临时文件再改名，多个进程共用输出目录时不会读到写了一半的文件。
 
-### 2.4 检查提醒
+### 2.5 检查提醒
 
 - `bsc -v` 的版本号取自构建时的 HEAD，不标记未提交的修改。用工作区构建时，report.md 记录的版本号是上一次提交的；对外发布报告前，核对版本号与实际提交是否一致。
 
@@ -370,6 +375,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
       GHC_PACKAGE_PATH=$HOME/.cabal/store/ghc-9.6.6/package.db: \
       LIBRARY_PATH=$HOME/.local/lib make -C src/comp install
   ```
+- 可选：重构后对照 RTL 时，可用 Yosys 等等价性检查工具比较新旧网表，结论不受中间信号名影响。本机未安装；目前的做法是与保存的基线 `../bsc-rtl/`（相对仓库根目录） 逐字节比较，编译器或标准库换版本时先按 [syntax.md §8.4](syntax.md#84-生成检查与增量编译) 归一编号。
 - 在 `testsuite/bsc.autoifc/` 运行 `make check` 可递归执行各子目录。只跑一组时在对应子目录执行 `make localcheck`。用 `make clean` 清理生成文件。
 - 完整回归用测试套件自带的目标，在 `testsuite/` 下执行，说明见 [testsuite/README.md](../README.md)。
 
