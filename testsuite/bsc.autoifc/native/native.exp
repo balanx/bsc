@@ -387,3 +387,53 @@ if {$vtest} {
         pass "final values do not depend on the statement order"
     }
 }
+# '<>' between basic ports (syntax.md 5.5) gives the same RTL as 'assign'.
+erase NativeBasicConnect.bo
+compile_verilog_pass_no_warning NativeBasicConnect.bsv mkWire {-D ASSIGN}
+if {$vtest} {
+    set dir [file join [absolute $srcdir] $subdir]
+    file rename -force [file join $dir mkWire.v] [file join $dir mkWireAssign.v]
+}
+erase NativeBasicConnect.bo
+compile_verilog_pass_no_warning NativeBasicConnect.bsv mkWire
+if {$vtest} {
+    compare_file mkWire.v mkWireAssign.v
+}
+# The operands in the other order.
+erase NativeBasicConnect.bo
+compile_verilog_pass_no_warning NativeBasicConnect.bsv mkWire {-D SWAPPED}
+if {$vtest} {
+    compare_file mkWire.v mkWireAssign.v
+}
+compile_verilog_pass_no_warning NativeBasicConnect.bsv mkFan
+if {$vtest} {
+    find_regexp mkFan.v {^  assign u\$a = x ;$}
+    find_regexp mkFan.v {^  assign v\$a = x ;$}
+    find_regexp mkFan.v {^  assign w\$a = u\$y ;$}
+    find_regexp mkFan.v {^  assign p = u\$y ;$}
+    find_regexp mkFan.v {^  assign q = w\$y ;$}
+}
+compile_verilog_pass_no_warning NativeBasicConnect.bsv mkChain
+if {$vtest} {
+    find_regexp mkChain.v {^  assign us_1\$a = us_0\$y ;$}
+    find_regexp mkChain.v {^  assign y = us_2\$y ;$}
+}
+compile_verilog_pass_no_warning NativeBasicConnect.bsv mkLegacyRoot
+if {$vtest} {
+    find_regexp mkLegacyRoot.v {^  assign v\$a = u\$y ;$}
+}
+erase NativeBasicConnect.bo
+compile_object_pass NativeBasicConnect.bsv mkLegacyRoot
+foreach {variant code module pattern} {
+    BOTH_SOURCES T0162 mkWire {Both x and u.y provide values}
+    BOTH_DRIVEN T0162 mkWire {Both u.a and v.a are driven}
+    EXPRESSION T0162 mkWire {x \+ 1 is not a port}
+    TWICE G0129 mkWire {Port `u.a' is driven more than once}
+    WIDTH T0162 mkWidth {Incompatible port types Bit#\(4\) of u.a and Bit#\(8\) of x}
+    OUTPUT_REG P0226 mkCounter {It cannot be connected}
+    ABSENT G0143 mkAbsent {Port `a' does not exist}
+} {
+    erase NativeBasicConnect.bo
+    compile_verilog_fail_error NativeBasicConnect.bsv $code 1 $module "-D $variant"
+    if {$vtest} { find_regexp NativeBasicConnect.bsv.bsc-vcomp-out $pattern }
+}

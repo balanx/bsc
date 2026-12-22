@@ -148,6 +148,10 @@ flatten pos path ref (Bundle _ _ _ fs) = concat
 -- Retain the nominal relation even when a vector has no leaf pairs.
 typeRelation :: Layout -> Layout -> Maybe PortRelation
 typeRelation (Array n x) (Array m y) | n == m = typeRelation x y
+-- Two basic ports of one payload type: like two interfaces, the same
+-- direction is the same type and opposite directions are flipped.
+typeRelation (Basic k t _) (Basic j u _)
+  | t == u = Just (if k == j then SameInterface else FlippedInterface)
 typeRelation (Bundle i other args _) (Bundle j _ args' _)
   | args == args' && (i == j || other == j) = Just (if i == j then SameInterface else FlippedInterface)
 typeRelation _ _ = Nothing
@@ -155,8 +159,13 @@ typeRelation _ _ = Nothing
 connectionExpr :: Flags -> SymTab -> Position -> Bool ->
                   (String,PortSide,CType) -> (String,PortSide,CType) -> Either String CExpr
 connectionExpr flags st pos both (l,leftSide,lt) (r,rightSide,rt) = do
-    a <- layout flags st lt
-    b <- layout flags st rt
+    a <- shape l lt
+    b <- shape r rt
+    case (a,b) of
+      (Basic _ t _, Basic _ u _) | t /= u -> Left
+        ("Incompatible port types " ++ pvpString t ++ " of " ++ l ++ " and " ++
+         pvpString u ++ " of " ++ r ++ ".")
+      _ -> return ()
     let x = mk_dangling_id "$left" pos
         y = mk_dangling_id "$right" pos
         ls = flatten pos "" (CVar x) a
@@ -182,9 +191,17 @@ connectionExpr flags st pos both (l,leftSide,lt) (r,rightSide,rt) = do
     case requiredRelation leftSide rightSide of
      Nothing -> return ()
      Just expected -> do
-      when (relation /= expected) $ Left
-        ("Incompatible directions for " ++ describeAll pairs ++
-         if relation == SameInterface then ". Use Flipped on one side." else ". Expected the same interface type.")
+      let provides side (Basic k _ _) = (k == PortIn) == (side == LocalSide)
+          provides _ _ = False
+          ends = "'<>' connects a port that is driven (an output of this module or an input" ++
+                 " of an instance) to a port that provides its value (an input of this" ++
+                 " module or an output of an instance)."
+      when (relation /= expected) $ Left $ case (a,b) of
+        (Basic {}, Basic {})
+          | provides leftSide a -> "Both " ++ l ++ " and " ++ r ++ " provide values. " ++ ends
+          | otherwise -> "Both " ++ l ++ " and " ++ r ++ " are driven. " ++ ends
+        _ -> "Incompatible directions for " ++ describeAll pairs ++
+             if relation == SameInterface then ". Use Flipped on one side." else ". Expected the same interface type."
       let source (Basic k _ _) = (k == PortIn) == (leftSide == LocalSide)
           source (Bundle _ _ _ fs) = any (source . snd) fs
           source (Array _ elt) = source elt
@@ -206,3 +223,10 @@ connectionExpr flags st pos both (l,leftSide,lt) (r,rightSide,rt) = do
                 | otherwise -> call "connectGroups" [unknown,unknown,ref,other]
         done = CSExpr Nothing (cVApply (idReturn pos) [mkTuple pos []])
     return (CLam (Right x) (CLam (Right y) (Cdo False (concatMap connect pairs ++ [done]))))
+  where
+    -- An operand that is neither a port nor an interface is a value.
+    shape name ty = case layout flags st ty of
+      Left _ | OtherNode <- portNode st (expandSynN flags st ty) -> Left
+        (name ++ " is not a port. '<>' connects two ports. Use 'assign' to drive a port" ++
+         " from an expression.")
+      result -> result

@@ -130,6 +130,7 @@ package Prelude(
         PortGroupOp__(..), PortSide__(..),
         newGroup__, finishGroup__, bindGroup__, exposeGroup__, connectGroups__,
         localInput__, localOutput__, inputEndpoint__, outputEndpoint__,
+        sinkOutput__, inputSource__,
         connectLeaf__, legacyResult__,
         bindInput__, bindOutput__, exposeInput__, exposeOutput__,
         readInput__, readOutput__, sinkValue__,
@@ -3327,7 +3328,18 @@ localInput__ pos name wire = do
 localOutput__ :: (Bits a n) => Position__ -> String -> Module (OutputPort__ a)
 localOutput__ pos name = do
     s :: PortSink__ a <- newPortSink__ pos name
-    return (outputWithId__ (primPortRead pos s.portId__) s.portId__)
+    return (sinkOutput__ pos s)
+
+-- A basic output of this module as an endpoint of '<>' (syntax.md 5.5).
+sinkOutput__ :: (Bits a n) => Position__ -> PortSink__ a -> OutputPort__ a
+sinkOutput__ pos s = outputWithId__ (primPortRead pos s.portId__) s.portId__
+
+-- A basic input of this module as an endpoint of '<>': a source that
+-- provides the value of the input and is never driven.
+inputSource__ :: (IsModule m c, Bits a n) => Position__ -> String -> a -> m (InputPort__ a)
+inputSource__ pos name x = do
+    k <- liftModule (primPortLocalInput pos name (pack x))
+    return (inputWithId__ (\ _ -> noAction) k)
 
 inputEndpoint__ :: (Bits a n) => Position__ -> InputPort__ a -> (PortSink__ a, Bit n)
 inputEndpoint__ pos p = (p.inputId__, primPortRead pos p.inputId__.portId__)

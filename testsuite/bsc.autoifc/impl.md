@@ -293,7 +293,7 @@ end
 
 | 编译器模块 | 生成的调用 |
 |---|---|
-| [`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 模块体中的端口存储和取值：`newPortSink__`、`sinkValue__`、`portFinish__`、`outputStorageView__`、`newGroup__`、`finishGroup__`；条件端口：`portCondition__`、`portGuard__`、`absent*__`、`portCast__`；`assign__`、`connectGroups__` |
+| [`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 模块体中的端口存储和取值：`newPortSink__`、`sinkValue__`、`portFinish__`、`outputStorageView__`、`newGroup__`、`finishGroup__`；条件端口：`portCondition__`、`portGuard__`、`absent*__`、`portCast__`；`assign__`、`connectGroups__`；`<>` 两端的本模块基本端口：`sinkOutput__`、`inputSource__` |
 | [`CVParser`](../../src/comp/Parser/BSV/CVParser.lhs) | `checkPortParam__`、`setModuleName__`、`withIfcType__`、`connectGroups__` |
 | [`TCheck`](../../src/comp/TCheck.hs) | 改写 `assign__` 为驱动（经 `drivePort` 生成 `portDrive__` 和掩码函数）；`connectGroups__` 的推断；读端口时插入 `readInput__`、`readOutput__` |
 | [`NativePorts`](../../src/comp/NativePorts.hs) | `registerFields` 生成 `bindInput__`、`bindOutput__`、`bindGroup__`；`drivePort` 生成 `portDrive__`、`port*Mask__`、`inputSink__`、`outputSink__` |
@@ -342,7 +342,18 @@ end
 - `mkBuffer(c2, 4, r2)` 按位置接收 `Clock`、`Integer`、`Reset`，只有 `depth=4` 进入 key。显式时钟和复位可与 `clocked_by`、`reset_by` 同用。混合容器的静态检查见[实参分类](#171-哪些实例会独立生成)。
 - [`checkedLetSeq`](../../src/comp/TCheck.hs) 在类型检查后剔除未使用的纯模块别名，例如 `let spare = mkOld;`，避免未确定的 `IsModule` 类型变量进入 [`rmFreeTypeVars`](../../src/comp/TypeCheck.hs)。实际的模块绑定和副作用仍保留。
 
-### 2.5 诊断速查
+### 2.5 端口之间的 `<>`
+
+`<>` 连接两个基本端口（[syntax.md §5.5](syntax.md#55-基本端口的连线)）时复用整组连线的叶子连接，不另设展开操作。
+
+- **操作数是端口引用。** [`TCheck`](../../src/comp/TCheck.hs) 的 `connectGroups` 分支用 `asIfc` 检查两个操作数，与 `assign` 的左值相同，基本端口不被当作读取。否则 `u.a` 会变成数据值，展开时只能报"不是组合接口"。
+- **本模块的基本端口没有端口对象。** 模块体中，输入只是旁路线的值，输出只是一个驱动表项（`privateId`）。[`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 的 `endpoint` 在 `<>` 处把它们换成端点：输出用 [`sinkOutput__`](../../src/Libraries/Base1/Prelude.bs) 包装已有的驱动表项；输入用 `inputSource__` 登记一个本地输入（`primPortLocalInput`），它只提供值，不能被驱动。`connectCall` 仍按源码中的写法记录两端的路径和归属，报错显示 `a`、`y` 这样的名字。`output reg` 在这里报 P0226。
+- **两端都是基本端口。** [`PortLayout.layout`](../../src/comp/PortLayout.hs) 把它们识别为 `Basic` 叶子。`typeRelation` 对两个数据类型相同的叶子，方向相同时视为同一类型，相反时视为互为翻转，再由 `requiredRelation` 按归属判断，规则与组合接口相同。[`PortTypes.groupEquations`](../../src/comp/PortTypes.hs) 令两端的数据类型相等，泛型实例的类型实参可以由连线推断。
+- **报错。** `connectionExpr` 对基本端口给出专门的消息：数据类型不同、两端都提供值、两端都被驱动，以及一端不是端口（`shape`，提示改用 `assign`），都报 T0162。
+- **对调与扇出。** 两端的先后不影响结果：`connectLeaf` 按端口记录而不是按书写顺序判断来源。一个来源连多个目标时，每条 `<>` 为本模块输入各登记一次来源（`inputSource__`），或各自读取同一个实例输出，目标各有自己的驱动表项。
+- **连线。** 之后与整组连线的叶子相同：`connectLeaf__` 由 [`IExpandPorts.connectLeaf`](../../src/comp/IExpandPorts.hs) 按端口记录判断来源和目标，再写入驱动表，因此重复驱动（G0129）、条件端口不存在（G0143）和动态下标的处理都与 `assign` 一致，生成的 RTL 也相同。
+
+### 2.6 诊断速查
 
 | 编号 | 检查点 |
 |---|---|
@@ -350,7 +361,7 @@ end
 | P0226 | 端口驱动的写法错误，包括用 `=` 或 `<=` 写端口 |
 | P0227、P0228 | 条件端口、模块别名的声明错误 |
 | T0161 | 不同端口展开成同一个 Verilog 名（[`checkPinNames`](../../src/comp/PortLayout.hs)） |
-| T0162 | 组合接口的连接和整组操作（`groupExpr`、`connectionExpr` 和 [`IExpandPorts`](../../src/comp/IExpandPorts.hs) 的方向检查） |
+| T0162 | 端口连线（`<>`，含两个基本端口）和整组操作（`groupExpr`、`connectionExpr` 和 [`IExpandPorts`](../../src/comp/IExpandPorts.hs) 的方向检查） |
 | T0163 | 推不出实例的类型实参 |
 | T0160 | Classic 包使用原生模块：[`tiStmtBind`](../../src/comp/TCheck.hs) 在绑定的类型含原生接口时报告，写端口时也报告。按语句所在文件判断 Classic，因为一次 `-u` 编译可能同时处理 BSV 和 Classic 包，全局的语法模式只反映第一个包 |
 | G0129 | 重复驱动 |
@@ -611,26 +622,26 @@ def suffix(key):
 
 ## 9. 相对起点的修改
 
-**起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。本节统计从 `3c68682b` 到 v0.1 的改动，原补丁为 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交，版本记录从 v0.1.1 开始。
+**起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 73 个文件，新增 19 个（3,021 行），修改 54 个（增 3,308 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 73 个文件，新增 19 个（3,061 行），修改 54 个（增 3,322 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
 | 文件 | 行数 | 作用 |
 |---|---:|---|
 | [`NativePorts.hs`](../../src/comp/NativePorts.hs) | 225 | 端口字段和端口操作的共用构造：Prelude 端口函数的调用、根接口字段的登记（`registerFields`）、驱动（`drivePort`）、端口归属 `PortSide` 与 `PortSide__` 构造器的对应 |
-| [`PortTypes.hs`](../../src/comp/PortTypes.hs) | 298 | 端口类型的结构识别（`portNode`）和分类（`portShape`），方法结果、老语法提供者的检查，`Flipped` 的接收者类型 |
+| [`PortTypes.hs`](../../src/comp/PortTypes.hs) | 299 | 端口类型的结构识别（`portNode`）和分类（`portShape`），方法结果、老语法提供者的检查，`Flipped` 的接收者类型，连线两端的类型等式（`groupEquations`） |
 | [`PortResolve.hs`](../../src/comp/PortResolve.hs) | 77 | 读入导入签名后，补组合接口的对偶类型和数据叶子需要的约束 |
 | [`PortDecls.hs`](../../src/comp/PortDecls.hs) | 71 | 生成组合接口的翻转对偶类型（`addCompositeTypes`） |
-| [`PortLayout.hs`](../../src/comp/PortLayout.hs) | 208 | 具体接口的布局树（`Layout`）、整组操作（`groupExpr`）、整组连线（`connectionExpr`）、引脚重名检查 |
+| [`PortLayout.hs`](../../src/comp/PortLayout.hs) | 232 | 具体接口的布局树（`Layout`）、整组操作（`groupExpr`）、`<>` 连线（`connectionExpr`，组合接口和基本端口）、引脚重名检查 |
 | [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 120 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
 | [`PortPaths.hs`](../../src/comp/PortPaths.hs) | 38 | 把端口访问拆成根表达式和字段、下标、切片 |
 | [`PortRange.hs`](../../src/comp/PortRange.hs) | 136 | 动态下标的候选范围、切片宽度和字段的打包位范围 |
 | [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 416 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
 | [`IExpandFinal.hs`](../../src/comp/IExpandFinal.hs) | 153 | 模块体展开结束后，把读到的占位值换成最终驱动值，检查组合环 |
 | [`IExpandParams.hs`](../../src/comp/IExpandParams.hs) | 241 | 实例化时求值并检查实参，返回交给求值器的模块表达式 |
-| [`CVParserPorts.lhs`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 418 | 原生模块体的转换：端口存储、`assign` 和 `<>` 的降级、条件端口 |
+| [`CVParserPorts.lhs`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 433 | 原生模块体的转换：端口存储、`assign` 和 `<>` 的降级（含本模块基本端口的 `<>` 端点）、条件端口 |
 | [`SpecPlan.hs`](../../src/comp/SpecPlan.hs) | 250 | 单根串行生成：每个 key 生成一次，检查深度和循环，定名 |
 | [`SpecKey.hs`](../../src/comp/SpecKey.hs) | 91 | 具体化的完整 key 和默认名的哈希 |
 | [`SpecNames.hs`](../../src/comp/SpecNames.hs) | 59 | 本次编译生成的模块名，每个名字属于一个定义 |
@@ -650,7 +661,7 @@ def suffix(key):
 |  | [`Parser/BSV.hs`](../../src/comp/Parser/BSV.hs)（+1/−1）、[`Lex.hs`](../../src/comp/Lex.hs)（+2/−2） | 导出 `bsvParseSource`；词法项派生 `Show` |
 |  | [`Pragma.hs`](../../src/comp/Pragma.hs)（+32）、[`PragmaCheck.hs`](../../src/comp/PragmaCheck.hs)（+16/−1）、[`CVPrint.hs`](../../src/comp/CVPrint.hs)（+1） | 新属性 `PPNativeModule`、`PPNativeAlias`、`PPNativeChildren`、`PPOutputRegs`、`RPNativeConnection`、`PINativeIfc`、`PIComposite`；原生综合边界同样按扁平字段名检查方法属性 |
 |  | [`CSyntaxUtil.hs`](../../src/comp/CSyntaxUtil.hs)（+6） | `cToVector` |
-| 类型检查 | [`TCheck.hs`](../../src/comp/TCheck.hs)（+250/−21） | `assign` 和 `connectGroups` 的类型推断，端口读取的去糖，写端口的检查，Classic 包使用原生模块（T0160） |
+| 类型检查 | [`TCheck.hs`](../../src/comp/TCheck.hs)（+252/−21） | `assign` 和 `connectGroups` 的类型推断（两端按端口引用检查），端口读取的去糖，写端口的检查，Classic 包使用原生模块（T0160） |
 |  | [`TypeCheck.hs`](../../src/comp/TypeCheck.hs)（+119/−18）、[`TIMonad.hs`](../../src/comp/TIMonad.hs)（+81/−8） | 原生模块按引用关系一遍补约束（`inferNatives`）；记录实例与类型形参的对应，推不出时报 T0163 |
 |  | [`ContextErrors.hs`](../../src/comp/ContextErrors.hs)（+28/−4） | `Flipped` 用于非组合接口时只报一条 T0031；原生模块的约束补到模块类型上 |
 |  | [`GenSign.hs`](../../src/comp/GenSign.hs)（+5/−3） | 只有 `deriving(Bits)` 的结构体在签名中带 `Bits`，表示按声明顺序打包 |
@@ -673,7 +684,7 @@ def suffix(key):
 |  | [`TopUtils.hs`](../../src/comp/TopUtils.hs)（+10/−2） | `commentV` 把版本和时间说明与其余注释分开 |
 |  | [`Flags.hs`](../../src/comp/Flags.hs)（+4/−1）、[`FlagsDecode.hs`](../../src/comp/FlagsDecode.hs)（+25） | 选项 `-specialization-max-depth`、`-specialization-warn-limit`、`-warn-unread-instance-output`；`.vlist` 作为 Verilog 文件列表 |
 | Bluetcl | [`bluetcl.hs`](../../src/comp/bluetcl.hs)（+61/−41）、[`TypeAnalysis.hs`](../../src/comp/TypeAnalysis.hs)（+5/−5）、[`TypeAnalysisTclUtil.hs`](../../src/comp/TypeAnalysisTclUtil.hs)（+29/−27） | 原生实例的类型和端口查询，`type full` 的 `input`、`output` 成员；只在打包顺序确定时给出字段的位偏移 |
-| 库 | [`Prelude.bs`](../../src/Libraries/Base1/Prelude.bs)（+326/−1） | 端口类型、端口原语和端口函数，`Flip__`/`Flipped`、`TIf__`，`PortGroupOp__`、`PortSide__`，端口的 `WrapField` 实例 |
+| 库 | [`Prelude.bs`](../../src/Libraries/Base1/Prelude.bs)（+338/−1） | 端口类型、端口原语和端口函数（含 `<>` 用的 `sinkOutput__`、`inputSource__`），`Flip__`/`Flipped`、`TIf__`，`PortGroupOp__`、`PortSide__`，端口的 `WrapField` 实例 |
 |  | [`Vector.bs`](../../src/Libraries/Base1/Vector.bs)（+2）、[`depends.mk`](../../src/Libraries/Base1/depends.mk)（+1） | `Vector` 的 `Flip__` 实例；`StreamIO` 的依赖 |
 
 ### 9.3 测试、脚本和文档

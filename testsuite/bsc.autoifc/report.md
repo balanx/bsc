@@ -8,19 +8,19 @@
 
 ### 1.1 当前回归
 
-2026-12-20 在 Linux 上用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库都由 `autoifc` 的 v0.1 源码重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时约 11 分钟（10 分 42 秒）。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,528 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。比 `autoifc` v1.2 的全回归多出 45 项：11 项是本轮补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
+2026-12-21 在 Linux 上用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库都由分支 `autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口 `<>` 的修改重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时约 10 分钟（9 分 58 秒）。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。881 个 `.exp` 各自的 `testrun.sum` 合计 26,558 项通过，133 项预期失败，0 项意外失败，没有 unresolved 或 untested 项。此后没有修改源码，只在 native 组补充了 10 项检查（`<>` 两端对调、一个来源连多个目标），单独运行 native 组 424 项全部通过，全部用例合计 **26,568 项通过，133 项预期失败，0 项意外失败**。比 `autoifc` v1.2 的全回归多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
 
 | 范围 | 通过 | 预期失败 | 意外失败 |
 |---|---:|---:|---:|
-| 30 个常规套件 | 26,472 | 133 | 0 |
+| 30 个常规套件 | 26,512 | 133 | 0 |
 | [长测试](../bsc.long_tests/) | 56 | 0 | 0 |
 
-下列专项结果已计入常规套件。[bsc.autoifc](./) **1,035 项全部通过**，含 164 次 `.bo` 读回、8 次 `.ba` 读回和 6 次 Verilator 检查。
+下列专项结果已计入常规套件。[bsc.autoifc](./) **1,075 项全部通过**，含 171 次 `.bo` 读回、9 次 `.ba` 读回和 6 次 Verilator 检查。
 
 | 范围 | 通过项 |
 |---|---:|
 | `body / clocks / connect / header / interface / names / params` | 163 |
-| [基本端口](native/native.exp) | 384 |
+| [基本端口](native/native.exp) | 424 |
 | [独立生成](specialization/specialization.exp)，含 E25、模块别名、多个综合根和 23 组文件检查 | 157 |
 | [组合接口](composite/composite.exp) | 230 |
 | [条件端口](conditional/conditional.exp) | 101 |
@@ -80,6 +80,7 @@ E 系列用手写接口检查 BSV 的既有行为。E12、E13、E18c、E22 见[�
 | [NativeNames](native/NativeNames.bsv)、[NativeRange](native/NativeRange.bsv)、[NativeScopes](native/NativeScopes.bsv) | [内部名](syntax.md#51-端口寄存器和名字)：读输入 `x` 和 `output reg cnt` 的临时信号名为 `x_BIT_0_CONCAT_x_BITS_1_TO_0___d4`、`IF_cnt_BIT_0_THEN_x_ELSE_1___d4`，不出现 `_w_wget` 和 `cnt_reg_`；寄存器的 `cnt_reg$EN` 不变 |
 | [ClockOutputReg](clocks/ClockOutputReg.bsv) | `output reg` 有初值时按 `RST_N == `BSV_RESET_VALUE` 同步复位，无初值时不复位；额外的 `Clock`、`Reset` 参数不影响它；父模块 `reset_by r2` 连到 `RST_N_r2`，`noReset` 接 `!`BSV_RESET_VALUE`；`-reset-prefix RSTX` 同时改端口名和复位条件；`mkRegA` 加普通 `output` 得到异步复位 |
 | [NativeConnect](native/NativeConnect.bsv)、[ClockDrive](clocks/ClockDrive.bsv) | 驱动实例输入的内部规则按端口命名：`connect_us_0_a`、`connect_us_1_ci_0_x`、内联模块中的 `connect_p_u_a`，调度信息中不再出现 `_port_connect_N`。从另一时钟域驱动实例输入只报一次 G0007，指出端口 `u.a`，不暴露内部规则 |
+| [NativeBasicConnect](native/NativeBasicConnect.bsv) | [`<>` 连接基本端口](syntax.md#55-基本端口的连线)：四种方向（本模块输入到实例输入、实例输出到实例输入、实例输出到本模块输出、本模块输入直通本模块输出）写成 `<>` 与写成 `assign` 生成的 `mkWire.v` 逐字节相同，两端全部对调后仍相同；`mkFan` 中一个本模块输入驱动两个实例输入、一个实例输出驱动一个实例输入和一个本模块输出；静态循环和条件中连接、实例的类型参数由连线推断；老语法综合根用 `<>` 连接两个实例，并能编译到 Bluesim。两端都提供值、两端都被驱动、一端是表达式、数据类型不同报 T0162，与 `assign` 重复驱动报 G0129，`output reg` 报 P0226，条件端口不存在报 G0143 |
 | [NativeFinal](native/NativeFinal.bsv) | 先读后驱动（本模块输出、实例输入、同一端口的不同位）、驱动后静态使用折叠为常量、展开期提前使用报 G0130、模块内组合环（整端口和按位）报 G0032 并列出各段的驱动位置、`=` 驱动和 `assign` 误用报 P0226、老语法父模块使用 `assign`。[`check_shuffle.py`](native/check_shuffle.py) 把 7 条驱动按 10 种顺序排列，分别编译并仿真全部 256 个输入，结果都与最终值模型一致 |
 
 #### 1.2.3 端口、参数和读取检查

@@ -317,8 +317,10 @@
 >     lower s@(ISBind _ _ vars@(Left _) _) = tuple s vars
 >     lower s@(ISUpdate p lhs rhs) = assign s p lhs rhs
 >     lower s@(ISAssign p lhs rhs) = assign s p lhs rhs
->     lower (ISNakedExpr p (CApply (CVar f) [a,b])) | f == portId p "connectGroups" =
->         return [ISNakedExpr p (connectCall sides p a b)]
+>     lower (ISNakedExpr p (CApply (CVar f) [a,b])) | f == portId p "connectGroups" = do
+>         (sa,a') <- endpoint p a
+>         (sb,b') <- endpoint p b
+>         return (sa ++ sb ++ [ISNakedExpr p (connectCall sides p (a,a') (b,b'))])
 >     lower (ISBind _ _ (Right i) _) | M.member i ports =
 >         driveError i "A port cannot be bound with '<-'. Use 'assign' to drive an output."
 >     lower (ISUpdateBind _ _ lhs _) | Just i <- structVar lhs, M.member i ports =
@@ -326,6 +328,18 @@
 >     lower s@(ISReturn p _) = if native then nativeBodyError p else return [s]
 >     lower s@(ISMethod _ _) = return [s | not native]
 >     lower s = return [s]
+>     -- A basic port of this module is a value in the body. '<>' needs it
+>     -- as an endpoint: an output by its sink, an input as a new source.
+>     endpoint p e@(CVar i) | Just k <- M.lookup i ports = case k of
+>       PortIn ->
+>         let v = setInternal (mk_dangling_id ("$source_" ++ getIdBaseString i ++ "_" ++
+>                   show (getPositionLine p) ++ "_" ++ show (getPositionColumn p)) p)
+>             rhs = portCall p "inputSource" [posLiteral p, stringLiteralAt p (getIdBaseString i), e]
+>         in return ([ISDecl p (Right v) Nothing [], ISBind p [] (Right v) rhs], CVar v)
+>       PortOut -> return ([], portCall p "sinkOutput" [posLiteral p, CVar (privateId i)])
+>       PortReg -> driveError i "Write an output register with '<=' in a rule. It cannot be connected with '<>'."
+>       PortGroup -> return ([], e)
+>     endpoint _ e = return ([], e)
 >     tuple s vars =
 >       case filter (`M.member` ports) (getIdOrTupleNames vars) of
 >         [] -> return [s]
@@ -377,9 +391,10 @@
 >     path e = stringLiteralAt p (pvpString e)
 >     side e = sideCon p (endpointSide sides e)
 
-> connectCall :: Sides -> Position -> CExpr -> CExpr -> CExpr
-> connectCall sides p a b = portCall p "connectGroups"
->     [posLiteral p, path a, path b, CCon idTrue [], side a, side b, a, b]
+> -- Each operand as written, which names and places it, and its endpoint.
+> connectCall :: Sides -> Position -> (CExpr,CExpr) -> (CExpr,CExpr) -> CExpr
+> connectCall sides p (a,a') (b,b') = portCall p "connectGroups"
+>     [posLiteral p, path a, path b, CCon idTrue [], side a, side b, a', b']
 >   where
 >     path e = stringLiteralAt p (pvpString e)
 >     side e = sideCon p (endpointSide sides e)

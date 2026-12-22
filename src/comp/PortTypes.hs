@@ -58,6 +58,7 @@ groupEquations :: SymTab -> Maybe PortRelation -> CType -> CType -> [(CType,CTyp
 groupEquations st relation l r = match (portReceiver st l) (portReceiver st r)
   where
     match a b
+      | BasicNode _ x <- portNode st a, BasicNode _ y <- portNode st b = [(x,y)]
       | leftCon a == Just idVector, leftCon b == Just idVector
       , [n,x] <- tyConArgs a, [m,y] <- tyConArgs b = (n,m) : match x y
       | Just (TyCon i _ (TIstruct (SInterface ps) _)) <- leftTyCon a

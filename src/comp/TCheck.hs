@@ -472,13 +472,15 @@ tiExpr as td exp@(CApply (CVar op) [pos,lpath,rpath,ls,rs,lhs,rhs])
 -- Infer from both operands before instance arguments are checked. Do
 -- not require the two operands to have the same nominal constructor:
 -- sibling instances, for example, connect opposite interface types.
+-- Both operands are port references: a basic port is not read.
 tiExpr as td exp@(CApply f@(CVar op) [pos,l,r,both,ls,rs,x,y])
     | op == portId noPosition "connectGroups" = do
     a <- newTVar "left port group" KStar x
     b <- newTVar "right port group" KStar y
     (ps,op') <- tiExpr as (a `fn` b `fn` td) (CApply f [pos,l,r,both,ls,rs])
-    (qs,x') <- tiExpr as a x
-    (rs',y') <- tiExpr as b y
+    let ref e = cVApply (setIdPosition (getPosition e) idAsIfc) [e]
+    (qs,x') <- tiExpr as a (ref x)
+    (rs',y') <- tiExpr as b (ref y)
     st <- getSymTab
     s <- getSubst
     bound <- getBoundTVs
