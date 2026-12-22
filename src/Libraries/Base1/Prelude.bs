@@ -3193,6 +3193,15 @@ primitive primPortAbsent :: Position__ -> String -> a
 primitive primPortAbsentUse :: Position__ -> String -> a
 primitive primPortCondition :: Position__ -> String -> Bit 1 -> Module Bool
 
+-- Port numbers start at 0 and are given by the elaborator when a port is
+-- registered. Two negative numbers have a meaning of their own: a port
+-- value without a number, made before registration, after an output is
+-- finished, or rebuilt at an instance boundary; and a conditional port
+-- that does not exist. The elaborator skips both (registeredPort in
+-- IExpandPorts).
+unregisteredPort__ :: Integer
+unregisteredPort__ = -1
+
 absentPort__ :: Integer
 absentPort__ = -2
 
@@ -3227,7 +3236,7 @@ portCondition__ pos text cond = liftModule (primPortCondition pos text (primOrd 
 -- registered when it is allocated (localInput__, localOutput__). Both use
 -- the same constructors below.
 inputPort__ :: (Bits a n) => (Bit n -> Action) -> InputPort__ a
-inputPort__ f = inputWithId__ f (-1)
+inputPort__ f = inputWithId__ f unregisteredPort__
 
 inputWithId__ :: (Bits a n) => (Bit n -> Action) -> Integer -> InputPort__ a
 inputWithId__ f k = InputPort__ { portPut__ = f; inputId__ = PortSink__ {portId__ = k} }
@@ -3235,7 +3244,7 @@ inputWithId__ f k = InputPort__ { portPut__ = f; inputId__ = PortSink__ {portId_
 -- Output registers expose the stored bits directly. Only local reads
 -- and writes need the user's Bits encoding.
 outputPort__ :: (Bits a n) => Bit n -> OutputPort__ a
-outputPort__ x = outputWithId__ x (-1)
+outputPort__ x = outputWithId__ x unregisteredPort__
 
 outputWithId__ :: (Bits a n) => Bit n -> Integer -> OutputPort__ a
 outputWithId__ x k = OutputPort__ { portGet__ = x; outputId__ = PortSink__ {portId__ = k} }
@@ -3406,7 +3415,7 @@ finishOutput__ p = if portPresent__ p.outputId__ then portFinish__ p.outputId__ 
 portFinish__ :: (IsModule m c, Bits a n) => PortSink__ a -> m (OutputPort__ a)
 portFinish__ p = do
     x <- liftModule (primPortFinish p.portId__)
-    return (outputWithId__ x (-1))
+    return (outputWithId__ x unregisteredPort__)
 
 portGuard__ :: (IsModule m c) => Position__ -> Bool -> m ()
 portGuard__ pos cond = liftModule (primPortGuard pos (primOrd cond))
@@ -5012,7 +5021,7 @@ instance (Bits a n, NonEmptyBits n pb) =>
   toWrapField _ _ _ name p =
     primMethod Nil (if valueOf n == 0 then Nil else Cons name Nil)
       (toNonEmptyBits p.portGet__)
-  fromWrapField _ v = outputWithId__ (fromNonEmptyBits v) (-1)
+  fromWrapField _ v = outputWithId__ (fromNonEmptyBits v) unregisteredPort__
   saveFieldPortTypes _ _ modName _ _ name =
     primSavePortType modName name (typeOf (_ :: a))
 

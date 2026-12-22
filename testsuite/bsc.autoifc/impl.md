@@ -274,7 +274,7 @@ end
 |---|---|---|
 | `InputPort__ a` | `portPut__ :: Bit n -> Action`、`inputId__` | 输入端口：写入打包值的动作和端口编号 |
 | `OutputPort__ a` | `portGet__ :: Bit n`、`outputId__` | 输出端口：打包值和端口编号 |
-| `PortSink__ a` | `portId__ :: Integer` | 端口编号：非负数是展开器登记的编号，`-1` 表示尚未登记，`-2`（`absentPort__`）表示条件端口在这组实参下不存在 |
+| `PortSink__ a` | `portId__ :: Integer` | 端口编号：非负数是展开器登记的编号；`-1`（`unregisteredPort__`）表示没有编号，即登记前构造、输出收尾后或在实例边界重建的端口值；`-2`（`absentPort__`）表示条件端口在这组实参下不存在。展开器用 [`IExpandPorts.registeredPort`](../../src/comp/IExpandPorts.hs) 跳过这两种 |
 | `PortGroupOp__`、`PortSide__` | 枚举 | 整组操作和连线两端的归属，与编译器的 `GroupOp`、`PortSide` 一一对应，按构造器序号解码 |
 | `Flip__`/`Flipped`、`TIf__`/`TIf` | 关联类型函数 | 组合接口的翻转；同名不同类型的条件端口 |
 
@@ -436,7 +436,7 @@ end
 
 ### 4.2 端口有无的求值
 
-- 模块体先用 `portCondition__` 求出各条件，不是展开期常量时报 G0135。条件端口在静态 `if` 中创建。不存在的端口不分配连线：内部句柄绑定为缺失标记（端口号 -2），对外字段为缺失端口值。
+- 模块体先用 `portCondition__` 求出各条件，不是展开期常量时报 G0135。条件端口在静态 `if` 中创建。不存在的端口不分配连线：内部句柄绑定为缺失标记（端口号 -2，即 `absentPort__`），对外字段为缺失端口值。
 - 生成模块时，`IExpand` 用 `PortBoundary` 中每个引脚的存在性测试（`pinPresent`）检查模块的接口值，只为存在的端口生成引脚。
 - 生成之后，`bsc` 按实际引脚重建实例侧的边界。父模块实例化时，不存在的端口绑定为缺失标记，不连接。
 - Prelude 的端口操作遇到缺失标记时：驱动、读取、观察和只有一端缺失的整组连接报 G0143；注册、导出和两端都缺失的整组连接跳过。
@@ -626,7 +626,7 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 73 个文件，新增 19 个（3,120 行），修改 54 个（增 3,319 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 73 个文件，新增 19 个（3,125 行），修改 54 个（增 3,328 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
@@ -640,7 +640,7 @@ def suffix(key):
 | [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 109 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
 | [`PortPaths.hs`](../../src/comp/PortPaths.hs) | 38 | 把端口访问拆成根表达式和字段、下标、切片 |
 | [`PortRange.hs`](../../src/comp/PortRange.hs) | 136 | 动态下标的候选范围、切片宽度和字段的打包位范围 |
-| [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 422 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
+| [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 427 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
 | [`IExpandFinal.hs`](../../src/comp/IExpandFinal.hs) | 153 | 模块体展开结束后，把读到的占位值换成最终驱动值，检查组合环 |
 | [`IExpandParams.hs`](../../src/comp/IExpandParams.hs) | 241 | 实例化时求值并检查实参，返回交给求值器的模块表达式 |
 | [`CVParserPorts.lhs`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 432 | 原生模块体的转换：端口存储、`assign` 和 `<>` 的降级（含本模块基本端口的 `<>` 端点）、条件端口 |
@@ -687,7 +687,7 @@ def suffix(key):
 |  | [`TopUtils.hs`](../../src/comp/TopUtils.hs)（+10/−2） | `commentV` 把版本和时间说明与其余注释分开 |
 |  | [`Flags.hs`](../../src/comp/Flags.hs)（+4/−1）、[`FlagsDecode.hs`](../../src/comp/FlagsDecode.hs)（+25） | 选项 `-specialization-max-depth`、`-specialization-warn-limit`、`-warn-unread-instance-output`；`.vlist` 作为 Verilog 文件列表 |
 | Bluetcl | [`bluetcl.hs`](../../src/comp/bluetcl.hs)（+61/−41）、[`TypeAnalysis.hs`](../../src/comp/TypeAnalysis.hs)（+5/−5）、[`TypeAnalysisTclUtil.hs`](../../src/comp/TypeAnalysisTclUtil.hs)（+29/−27） | 原生实例的类型和端口查询，`type full` 的 `input`、`output` 成员；只在打包顺序确定时给出字段的位偏移 |
-| 库 | [`Prelude.bs`](../../src/Libraries/Base1/Prelude.bs)（+338/−1） | 端口类型、端口原语和端口函数（含 `<>` 用的 `sinkOutput__`、`inputSource__`），`Flip__`/`Flipped`、`TIf__`，`PortGroupOp__`、`PortSide__`，端口的 `WrapField` 实例 |
+| 库 | [`Prelude.bs`](../../src/Libraries/Base1/Prelude.bs)（+347/−1） | 端口类型、端口原语和端口函数（含 `<>` 用的 `sinkOutput__`、`inputSource__`），`Flip__`/`Flipped`、`TIf__`，`PortGroupOp__`、`PortSide__`，端口的 `WrapField` 实例 |
 |  | [`Vector.bs`](../../src/Libraries/Base1/Vector.bs)（+2）、[`depends.mk`](../../src/Libraries/Base1/depends.mk)（+1） | `Vector` 的 `Flip__` 实例；`StreamIO` 的依赖 |
 
 ### 9.3 测试、脚本和文档

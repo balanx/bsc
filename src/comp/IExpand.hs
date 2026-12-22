@@ -1644,7 +1644,7 @@ handlePrim _ (clk,_) ns p (IAps (ICon _ (ICPrim _ PrimPortOutput)) _ [posE,nameE
 
 handlePrim _ _ _ p (IAps (ICon _ (ICPrim _ PrimPortExpose)) _ [keyE]) = do
   key <- evalInteger keyE
-  when (key >= 0) $ do
+  when (Ports.registeredPort key) $ do
     port <- getNativePort key
     setNativePort key port {npUse = ExternalPort}
   return (P p (icUndet itPrimUnit UNotUsed))
@@ -3788,7 +3788,7 @@ conAp' _ (ICPrim _ PrimPortSliceMask) _
 conAp' _ (ICPrim _ PrimPortWatch) _ (T _ : E keyE : E x : as) = do
   _ <- evalPortOp keyE itBit1 $ \k -> do
     key <- evalInteger k
-    when (key >= 0) (Ports.watch key)
+    when (Ports.registeredPort key) (Ports.watch key)
     return (pExpr iTrue)
   evalAp "port watch" x as
 conAp' _ (ICPrim _ PrimPortCast) _ (T _ : T _ : E x : as) = do

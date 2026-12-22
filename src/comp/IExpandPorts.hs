@@ -3,7 +3,7 @@
 module IExpandPorts (
     Evaluator(..), portReference, canCollapseSelection, possibleIndex,
     emptyPortVector, markEmpty, emptySide,
-    connectLeaf, drive, watch, staticValue, warnUndriven,
+    connectLeaf, drive, watch, staticValue, warnUndriven, registeredPort,
     fieldMask, indexMask, sliceMask,
     readValue, portFinal, portFinalOf, finalRefs, finalBits, finalPart, pendingError
     ) where
@@ -89,6 +89,11 @@ candidates ev pos path ref leaf = visit (Selection False iTrue) ref
           let next = sel {byCondition = True}
           in (++) <$> visit next a <*> visit next b
         _ -> (:[]) <$> leaf sel x
+
+-- Port numbers start at 0. Prelude marks a port value without a number
+-- with -1 (unregisteredPort__) and an absent port with -2 (absentPort__).
+registeredPort :: Integer -> Bool
+registeredPort key = key >= 0
 
 -- A zero-length port vector has no endpoint IDs. Mark the private array
 -- once at creation and consult its actual owners after aliasing/selection.
