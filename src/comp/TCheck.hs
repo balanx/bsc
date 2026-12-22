@@ -34,7 +34,8 @@ import Scheme
 import SolvedBinds
 import Assump
 import NativePorts (PortKind(..), sideOfCon, requiredRelation, nativeDirection, portId,
-                    drivePort, portSink, PortFunction(..), portOp)
+                    drivePort, portSink, PortFunction(..), portOp,
+                    PortStatement(..), statementCall, isStatement)
 import PortPaths (PortStep(..), splitPortPath)
 import PortTypes (legacyMethod, legacyProvider, needsPortCheck, legacyCheck,
                   interfaceFields, isAuto, nativeConstructor, groupEquations, portReceiver,
@@ -430,7 +431,7 @@ tiExpr as td (CApply f@(CVar proxy) [p@(CHasType _ (CQType _ (TAp _ ifct))),e])
 -- the first port field. The remaining selections apply to its data. A
 -- left side without a port field is a one-way group connection.
 tiExpr as td exp@(CApply (CVar op) [pos,lpath,rpath,ls,rs,lhs,rhs])
-    | op == portId noPosition "assign" = do
+    | isStatement AssignStmt op = do
     let p = getPosition op
         (base,steps) = splitPortPath lhs
         receiver x = do
@@ -466,15 +467,14 @@ tiExpr as td exp@(CApply (CVar op) [pos,lpath,rpath,ls,rs,lhs,rhs])
               _ -> isNothing (leftCon t)    -- not known yet, checked as a group
         unless (group ty) $ err (getPosition lhs, ENativePortDrive
           "'assign' drives an output of this module or an input of an instance. Use '=' to update a variable.")
-        tiExpr as td (CApply (CVar (portId p "connectGroups"))
-                        [pos,lpath,rpath,CCon idFalse [],ls,rs,lhs,rhs])
+        tiExpr as td (statementCall p ConnectStmt [pos,lpath,rpath,CCon idFalse [],ls,rs,lhs,rhs])
 
 -- Infer from both operands before instance arguments are checked. Do
 -- not require the two operands to have the same nominal constructor:
 -- sibling instances, for example, connect opposite interface types.
 -- Both operands are port references: a basic port is not read.
 tiExpr as td exp@(CApply f@(CVar op) [pos,l,r,both,ls,rs,x,y])
-    | op == portId noPosition "connectGroups" = do
+    | isStatement ConnectStmt op = do
     a <- newTVar "left port group" KStar x
     b <- newTVar "right port group" KStar y
     (ps,op') <- tiExpr as (a `fn` b `fn` td) (CApply f [pos,l,r,both,ls,rs])

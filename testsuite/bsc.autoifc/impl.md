@@ -303,7 +303,7 @@ end
 | [`GenWrap`](../../src/comp/GenWrap.hs) | 老语法包装转发原生根接口：`exposeInput__`、`exposeOutput__`、`exposeGroup__` |
 | [`PortTypes`](../../src/comp/PortTypes.hs)、[`ParseOp`](../../src/comp/ParseOp.hs) | `legacyResult__`；`withIfcType__` |
 
-有两个名字不是真正的函数调用：`assign__` 在 Prelude 中没有定义，只作为解析器与 TCheck 之间的语法标记；[`IExpandPorts.markEmpty`](../../src/comp/IExpandPorts.hs) 把空向量的归属记为 `newGroup__` 或 `bindGroup__` 的 `Id`，`emptySide` 再按名字读回。改动这些名字时，要同时改生成和识别两处。
+模块体中的三种端口语句，即 `assign`、`<>` 和静态条件下驱动的守卫，由解析器写成对 Prelude 名字的调用，后面的阶段按名字识别。名字只写在 [`NativePorts.statementName`](../../src/comp/NativePorts.hs) 中，构造用 `statementCall`，识别用 `isStatement`、`isPortStatement`（`AssignStmt`、`ConnectStmt`、`GuardStmt`）。其中 `assign__` 在 Prelude 中没有定义，只是解析器与 TCheck 之间的标记，TCheck 必须把每个调用改写为端口驱动或 `connectGroups__`。空向量没有端口编号，它的归属记在数组常量的标签上：[`IExpandPorts.markEmpty`](../../src/comp/IExpandPorts.hs) 用 `emptyLabel` 生成本模块或实例的标签，`emptySide` 读回；标签不指向任何函数。
 
 ### 1.10 常见扩展的修改点
 
@@ -626,13 +626,13 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 73 个文件，新增 19 个（3,092 行），修改 54 个（增 3,319 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 73 个文件，新增 19 个（3,120 行），修改 54 个（增 3,319 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
 | 文件 | 行数 | 作用 |
 |---|---:|---|
-| [`NativePorts.hs`](../../src/comp/NativePorts.hs) | 247 | 端口字段和端口操作的共用构造：Prelude 端口函数的调用和按端口种类选择函数的表（`portFunction`）、根接口字段的登记（`registerFields`）、驱动（`drivePort`）、端口归属 `PortSide` 与 `PortSide__` 构造器的对应 |
+| [`NativePorts.hs`](../../src/comp/NativePorts.hs) | 270 | 端口字段和端口操作的共用构造：Prelude 端口函数的调用和按端口种类选择函数的表（`portFunction`）、端口语句的名字（`statementName`）、根接口字段的登记（`registerFields`）、驱动（`drivePort`）、端口归属 `PortSide` 与 `PortSide__` 构造器的对应 |
 | [`PortTypes.hs`](../../src/comp/PortTypes.hs) | 299 | 端口类型的结构识别（`portNode`）和分类（`portShape`），方法结果、老语法提供者的检查，`Flipped` 的接收者类型，连线两端的类型等式（`groupEquations`） |
 | [`PortResolve.hs`](../../src/comp/PortResolve.hs) | 77 | 读入导入签名后，补组合接口的对偶类型和数据叶子需要的约束 |
 | [`PortDecls.hs`](../../src/comp/PortDecls.hs) | 71 | 生成组合接口的翻转对偶类型（`addCompositeTypes`） |
@@ -640,10 +640,10 @@ def suffix(key):
 | [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 109 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
 | [`PortPaths.hs`](../../src/comp/PortPaths.hs) | 38 | 把端口访问拆成根表达式和字段、下标、切片 |
 | [`PortRange.hs`](../../src/comp/PortRange.hs) | 136 | 动态下标的候选范围、切片宽度和字段的打包位范围 |
-| [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 416 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
+| [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 422 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |
 | [`IExpandFinal.hs`](../../src/comp/IExpandFinal.hs) | 153 | 模块体展开结束后，把读到的占位值换成最终驱动值，检查组合环 |
 | [`IExpandParams.hs`](../../src/comp/IExpandParams.hs) | 241 | 实例化时求值并检查实参，返回交给求值器的模块表达式 |
-| [`CVParserPorts.lhs`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 433 | 原生模块体的转换：端口存储、`assign` 和 `<>` 的降级（含本模块基本端口的 `<>` 端点）、条件端口 |
+| [`CVParserPorts.lhs`](../../src/comp/Parser/BSV/CVParserPorts.lhs) | 432 | 原生模块体的转换：端口存储、`assign` 和 `<>` 的降级（含本模块基本端口的 `<>` 端点）、条件端口 |
 | [`SpecPlan.hs`](../../src/comp/SpecPlan.hs) | 250 | 单根串行生成：每个 key 生成一次，检查深度和循环，定名 |
 | [`SpecKey.hs`](../../src/comp/SpecKey.hs) | 91 | 具体化的完整 key 和默认名的哈希 |
 | [`SpecNames.hs`](../../src/comp/SpecNames.hs) | 59 | 本次编译生成的模块名，每个名字属于一个定义 |

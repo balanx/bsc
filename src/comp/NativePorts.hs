@@ -4,7 +4,8 @@
 module NativePorts(
     nativeIfcName, checkNativeIfcNames, checkNativeAliases, nativeDirection, PortKind(..), portId, portType, portCall, registerFields,
     isPortInterface, portField, PortSide(..), decodeSide, sideCon, sideOfCon, PortRelation(..), requiredRelation,
-    drivePort, portSink, PortFunction(..), portFunction, portOp
+    drivePort, portSink, PortFunction(..), portFunction, portOp,
+    PortStatement(..), statementName, statementCall, isStatement, isPortStatement
     ) where
 
 import Data.Char (toUpper)
@@ -178,6 +179,28 @@ portFunction f k = case (k,functions f) of
 
 portOp :: Position -> PortFunction -> PortKind -> [CExpr] -> CExpr
 portOp p f k = portCall p (portFunction f k)
+
+-- The port statements of a module body: 'assign', '<>' and the guard of a
+-- drive under a static condition. The parser writes each as a call of a
+-- Prelude name, and the later phases recognize the call by that name.
+-- assign__ has no definition: TCheck rewrites every call of it, into a
+-- drive of a port or a call of connectGroups__.
+data PortStatement = AssignStmt | ConnectStmt | GuardStmt
+  deriving (Eq,Show,Enum,Bounded)
+
+statementName :: PortStatement -> String
+statementName AssignStmt = "assign"
+statementName ConnectStmt = "connectGroups"
+statementName GuardStmt = "portGuard"
+
+statementCall :: Position -> PortStatement -> [CExpr] -> CExpr
+statementCall p s = portCall p (statementName s)
+
+isStatement :: PortStatement -> Id -> Bool
+isStatement s f = f == portId (getPosition f) (statementName s)
+
+isPortStatement :: Id -> Bool
+isPortStatement f = any (`isStatement` f) [minBound ..]
 
 -- Inline and separately synthesized implementations both allocate an
 -- identity for each basic field.  It survives aliasing of the interface.

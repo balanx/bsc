@@ -240,7 +240,7 @@ connectionExpr flags st pos both (l,leftSide,lt) (r,rightSide,rt) = do
               -- On a nested empty field, recheck the actual array owners.
               -- At the root the check above is sufficient.
               _ | null f -> []
-                | otherwise -> call "connectGroups" [unknown,unknown,ref,other]
+                | otherwise -> call (statementName ConnectStmt) [unknown,unknown,ref,other]
         done = CSExpr Nothing (cVApply (idReturn pos) [mkTuple pos []])
     return (CLam (Right x) (CLam (Right y) (Cdo False (concatMap connect pairs ++ [done]))))
   where

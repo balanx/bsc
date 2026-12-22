@@ -38,7 +38,7 @@
 > import Parser.BSV.CVParserCommon
 > import Parser.BSV.CVParserImperative
 > import Parser.BSV.CVParserPorts
-> import NativePorts (PortKind(..), registerFields, portCall, portId)
+> import NativePorts (PortKind(..), PortStatement(..), registerFields, portCall, portId, statementCall)
 > import PortPaths (stripOperand, traverseQual)
 > import Pragma
 > import SystemVerilogPreprocess(preprocess)
@@ -3531,7 +3531,7 @@ The same, but reads an output port name instead of a type
 >     unless (isModuleContext (stmtContext flags)) $
 >         failWithErr (pos, ENativePortDrive "Use '<>' in a module body.")
 >     rhs <- pExpression
->     return (ISNakedExpr pos (portCall pos "connectGroups" [lhs,rhs]))
+>     return (ISNakedExpr pos (statementCall pos ConnectStmt [lhs,rhs]))
 
 > pImperativeWithCallEq :: ImperativeFlags -> CExpr
 >                       -> SV_Parser ImperativeStatement

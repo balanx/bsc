@@ -278,9 +278,9 @@
 >     block = lowerBlock native ports sides
 >     -- A drive or connection requires static conditions around it.
 >     driving (ISAssign {}) = True
->     driving (ISNakedExpr p (CApply (CVar f) [_,_])) = f == portId p "connectGroups"
+>     driving (ISNakedExpr _ (CApply (CVar f) [_,_])) = isStatement ConnectStmt f
 >     driving s = any driving (nested s)
->     guards s p es = [ISNakedExpr p (portCall p "portGuard" [posLiteral p,e]) | driving s, e <- es]
+>     guards s p es = [ISNakedExpr p (statementCall p GuardStmt [posLiteral p,e]) | driving s, e <- es]
 >     lower s@(ISIf p qs xs ys) = do
 >         xs' <- block xs
 >         ys' <- mapM block ys
@@ -317,7 +317,7 @@
 >     lower s@(ISBind _ _ vars@(Left _) _) = tuple s vars
 >     lower s@(ISUpdate p lhs rhs) = assign s p lhs rhs
 >     lower s@(ISAssign p lhs rhs) = assign s p lhs rhs
->     lower (ISNakedExpr p (CApply (CVar f) [a,b])) | f == portId p "connectGroups" = do
+>     lower (ISNakedExpr p (CApply (CVar f) [a,b])) | isStatement ConnectStmt f = do
 >         (sa,a') <- endpoint p a
 >         (sb,b') <- endpoint p b
 >         return (sa ++ sb ++ [ISNakedExpr p (connectCall sides p (a,a') (b,b'))])
@@ -385,7 +385,7 @@
 
 > -- 'assign lhs = rhs' that the type checker resolves, see TCheck.
 > assignCall :: Sides -> Position -> CExpr -> CExpr -> CExpr
-> assignCall sides p lhs rhs = portCall p "assign"
+> assignCall sides p lhs rhs = statementCall p AssignStmt
 >     [posLiteral p, path lhs, path rhs, side lhs, side rhs, lhs, rhs]
 >   where
 >     path e = stringLiteralAt p (pvpString e)
@@ -393,7 +393,7 @@
 
 > -- Each operand as written, which names and places it, and its endpoint.
 > connectCall :: Sides -> Position -> (CExpr,CExpr) -> (CExpr,CExpr) -> CExpr
-> connectCall sides p (a,a') (b,b') = portCall p "connectGroups"
+> connectCall sides p (a,a') (b,b') = statementCall p ConnectStmt
 >     [posLiteral p, path a, path b, CCon idTrue [], side a, side b, a', b']
 >   where
 >     path e = stringLiteralAt p (pvpString e)
@@ -406,12 +406,11 @@
 > lowerLegacyBody ss | not (any connects ss) = return ss
 >   where
 >     connects (ISAssign {}) = True
->     connects (ISNakedExpr p (CApply (CVar f) [_,_])) = f == portId p "connectGroups"
+>     connects (ISNakedExpr _ (CApply (CVar f) [_,_])) = isStatement ConnectStmt f
 >     connects s = any connects (nested s)
 > lowerLegacyBody ss = do
 >     ss' <- lowerBlock False M.empty (bodySides M.empty ss) ss
->     let portOp (ISNakedExpr _ (CApply (CVar f) _)) =
->             f `elem` map (portId (getPosition f)) ["assign","connectGroups","portGuard"]
+>     let portOp (ISNakedExpr _ (CApply (CVar f) _)) = isPortStatement f
 >         portOp s@ISIf{} = not (null (nested s)) && all portOp (nested s)
 >         portOp _ = False
 >         (trail,rest) = span (\s -> isISMethod s || portOp s) (reverse ss')

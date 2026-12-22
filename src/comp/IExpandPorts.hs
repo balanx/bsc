@@ -96,9 +96,15 @@ emptyPortVector :: IType -> Bool
 emptyPortVector (ITAp (ITAp (ITCon i _ _) (ITNum 0)) _) = i == idVector
 emptyPortVector _ = False
 
+-- The owner of a zero-length port vector, as the label of its array
+-- constant. The labels name no function.
+emptyLabel :: Position -> PortSide -> Id
+emptyLabel pos side = setInternal (mk_dangling_id name pos)
+  where name = if side == LocalSide then "__$empty_local" else "__$empty_instance"
+
 markEmpty :: Evaluator -> Position -> PortSide -> HExpr -> G HExpr
 markEmpty ev pos side ref = do
-  let marker = portId pos (if side == LocalSide then "newGroup" else "bindGroup")
+  let marker = emptyLabel pos side
       bad = errG (pos,ENativeConnect "Expected an empty Vector port reference.")
   vector <- view ev ref
   case vector of
@@ -112,8 +118,8 @@ markEmpty ev pos side ref = do
 emptySide :: Evaluator -> Position -> String -> HExpr -> G PortSide
 emptySide ev pos path ref = do
   let owner _ (ICon i ICLazyArray{})
-        | i == portId pos "newGroup" = return LocalSide
-        | i == portId pos "bindGroup" = return InstanceSide
+        | i == emptyLabel pos LocalSide = return LocalSide
+        | i == emptyLabel pos InstanceSide = return InstanceSide
       owner _ _ = return UnknownSide
   sides <- candidates ev pos path ref owner
   case nub sides of
