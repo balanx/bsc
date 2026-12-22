@@ -983,7 +983,10 @@ aPathsPreSched errh flags apkg = do
                                               aif_name =  m_id }) <- ifc ]
 
   pathgraph' <- addEdgesWithNodes pathgraph rdy_to_en_edges
-  let reachables = findReachables pathgraph' will_fire_nodes
+  -- only paths to these nodes are used below
+  let urgency_targets = can_fire_nodes ++
+                        [ PNTopMethodReady meth_id | (AIDef { aif_name = meth_id }) <- ifc ]
+      reachables = findReachablesTo pathgraph' urgency_targets will_fire_nodes
 
   -- pairs of PathNode
   let urgency_pairs =
@@ -1118,7 +1121,7 @@ aPathsPostSched flags pps apkg pathGraphInfo (ASchedule scheds _) = do
   -- ====================
   -- Find paths from inputs to outputs
 
-  let reachables = findReachables pathgraph mod_inputs
+  let reachables = findReachablesTo pathgraph mod_outputs mod_inputs
 
   -- pairs of PathNode
   let pathpairs = [ (input, output) |

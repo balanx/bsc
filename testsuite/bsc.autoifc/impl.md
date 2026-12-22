@@ -643,7 +643,7 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 74 个文件，新增 19 个（3,099 行），修改 55 个（增 3,379 行，删 698 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 75 个文件，新增 19 个（3,099 行），修改 56 个（增 3,405 行，删 701 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
@@ -694,7 +694,7 @@ def suffix(key):
 | 后端 | [`AVerilog.hs`](../../src/comp/AVerilog.hs)（+58/−25） | `output reg` 端口、端口注释、原生端口的分组；`bit_blast` 的修复来自补丁 4，这里只加 `output reg` 的分支 |
 |  | [`InlineReg.hs`](../../src/comp/InlineReg.hs)（+35/−33）、[`BackendNamingConventions.hs`](../../src/comp/BackendNamingConventions.hs)（+13/−2）、[`Verilog.hs`](../../src/comp/Verilog.hs)（+7） | `output reg` 直接作为端口更新，实例名保留给 `EN`、`D_IN`；`VAOutputReg` |
 |  | [`AConv.hs`](../../src/comp/AConv.hs)（+5/−4）、[`SignalNaming.hs`](../../src/comp/SignalNaming.hs)（+5） | 读端口生成的信号以端口名命名 |
-|  | [`APaths.hs`](../../src/comp/APaths.hs)（+21/−8） | 组合环报 G0032 时按端口路径和驱动来源说明 |
+|  | [`APaths.hs`](../../src/comp/APaths.hs)（+26/−10）、[`GraphWrapper.hs`](../../src/comp/GraphWrapper.hs)（+21/−1） | 组合环报 G0032 时按端口路径和驱动来源说明；求紧急度和输入到输出的路径时只搜索能到达目标的节点（`findReachablesTo`），结果不变，长组合链上不再随链长二次增长，见[报告的编译性能](report.md#23-编译性能) |
 |  | [`AVeriQuirks.hs`](../../src/comp/AVeriQuirks.hs)（+10/−1）、[`ASyntaxUtil.hs`](../../src/comp/ASyntaxUtil.hs)（+13/−21） | `aVeriQuirksStable` 按名字拼写给定义排序后再编号临时信号；`tsortADefsBy` |
 | 文件与主流程 | [`bsc.hs`](../../src/comp/bsc.hs)（+219/−67） | 原生根的选择和串行生成，调用一遍补约束，写 `.bo` 和清单 |
 |  | [`GenWrap.hs`](../../src/comp/GenWrap.hs)（+75/−41） | 保留原生模块模板，等具体类型确定后再处理；老语法综合根转发原生实例的根接口时暴露其端口（`ExposeFn`）；包装与原生综合根共用引脚重名检查 |

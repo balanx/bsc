@@ -8,7 +8,7 @@
 
 ### 1.1 当前回归
 
-2026-12-22 在 Linux 上用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库都由分支 `autoifc` 的 v0.2.8（`068fbe1b`）加上约束合并的修改（[编译性能](#23-编译性能)）重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时 14.7 分钟（机器上另有负载，平常约 10 分钟）。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。首次运行有 7 项意外失败，都是类型错误的期望输出（见[编译性能](#23-编译性能)），更新期望后重跑这 5 个目录全部通过。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,568 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。v0.2.2 起几次重构的 RTL 对照：bsc.autoifc 生成的 238 个 RTL 文件与重构前保存在仓库外 `../bsc-rtl/`（相对仓库根目录） 的基线比较，只改编译器时逐字节相同；v0.2.5、v0.2.8 改了 Prelude，各有 6 个文件中展开器生成的中间信号编号移动，按 [syntax.md §8.4](syntax.md#84-生成检查与增量编译) 归一后相同（v0.2.8 的 `native/mkRangeDynamic.v` 还须代入表达式名中嵌着的编号，见[可选改进](#21-可选改进记录确认需要时再做)）。比 `autoifc` v1.2 的全回归多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
+2026-12-22 在 Linux 上用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库都由分支 `autoifc` 的 v0.2.9（`85b63699`）加上路径分析的修改（[编译性能](#23-编译性能)）重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时 11.7 分钟（机器上另有负载，平常约 10 分钟）。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。v0.2.9 的约束合并改变了 7 个类型错误的期望输出，已随 v0.2.9 更新。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,568 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。v0.2.2 起几次重构的 RTL 对照：bsc.autoifc 生成的 238 个 RTL 文件与重构前保存在仓库外 `../bsc-rtl/`（相对仓库根目录） 的基线比较，只改编译器时逐字节相同；v0.2.5、v0.2.8 改了 Prelude，各有 6 个文件中展开器生成的中间信号编号移动，按 [syntax.md §8.4](syntax.md#84-生成检查与增量编译) 归一后相同（v0.2.8 的 `native/mkRangeDynamic.v` 还须代入表达式名中嵌着的编号，见[可选改进](#21-可选改进记录确认需要时再做)）。比 `autoifc` v1.2 的全回归多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
 
 | 范围 | 通过 | 预期失败 | 意外失败 |
 |---|---:|---:|---:|
@@ -307,11 +307,11 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 
 ### 2.3 编译性能
 
-前端随模块规模超线性增长，老语法同样如此。约束合并已改为一次合并一组；路径分析的二次增长和并行编译仍在研究。
+前端随模块规模超线性增长，老语法同样如此。约束合并已改为一次合并一组，路径分析只搜索能到达目标的节点；并行编译仍在研究。
 
 - **超线性的来源。** 单个模块含 N 个实例或规则时，只有实例或只有 `let` 时耗时线性增长，超线性来自规则（新语法中，每个实例输入的驱动也是一条内部规则）。改进前的剖析（`-prof -fprof-auto-top`，N=512）：
   - 类型检查的约束合并占总时间的 57.5%（老语法规则）和 48.3%（新语法）。原来的 `TCMisc.joinCtxs` 每次对全部谓词排序分组，却只合并一对重复谓词，再递归处理剩下的，近似 O(P² log P)。
-  - 新语法的长组合链：`APaths.aPathsPreSched` 中 `findReachables` 对 514 个源点各做一次带路径的深度优先遍历，占 22.8%，随链长二次增长。这是逐个实例串成组合链的极端情形，**尚未处理**。
+  - 新语法的长组合链：`APaths.aPathsPreSched` 中 `findReachables` 对 514 个源点各做一次带路径的深度优先遍历，占 22.8%，随链长二次增长。这是逐个实例串成组合链的极端情形，已处理，见下文。
   - 调度约 10%，展开约 5%，解析约 8%（老语法）。
 - **已改：约束合并一次合并一组。** [`TCMisc.joinCtxs`](../../src/comp/TCMisc.hs) 每次分组后合并各组全部重复谓词，`joinNeededCtxs` 重复调用到没有可合并的为止；每次合并的规则与原来相同。规则写成一条：剩余谓词保持输入顺序，同组内较早的谓词并入较晚的那个。没有选择"逐对合并、维护索引模拟原顺序"的做法：要多写 100–150 行，并长期模拟旧实现偶然的合并顺序。实测（新旧编译器各取 3 次的中位数，RTL 除版本行外逐字节相同）：
 
@@ -323,6 +323,15 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
   | 分层砖头 16 组 × 16 块 | 0.33 → 0.32 s | 2.44 → 2.50 s | 不变（在误差内） |
 
   全回归中只有 7 个类型错误的期望输出不同，已更新：缺少约束的错误中，错误码、位置和条数不变，列出的约束集合等价，变化的是先后、生成的类型变量名和可交换参数的写法（[syntax.md §11](syntax.md#11-兼容性与迁移)）。分层的小模块设计几乎不受益，它的瓶颈是模块数，靠并行。
+- **已改：路径分析只搜索能到达目标的节点。** 调度前求紧急度时，每个 WILL_FIRE 节点都做一次带路径的深度优先搜索，走遍它能到达的全部节点，后面却只查其中的 CAN_FIRE 和值方法 RDY 节点；调度后求输入到输出的路径也一样。现在先在反向图上找出能到达这些目标的节点，只在它们之间搜索（[`GraphWrapper.findReachablesTo`](../../src/comp/GraphWrapper.hs)）。能到达某个这样的节点，就能到达目标，所以通往它的路径上的节点都在保留之列，搜索访问它们的顺序和得到的路径与原来完全相同。实测（v0.2.9 与改动后各取 3 次的中位数，RTL 逐字节相同）：
+
+  | 设计 | 全流程 | 加速 |
+  |---|---|---|
+  | 新语法单模块 512 个实例（长组合链） | 6.70 → 3.12 s | 2.15× |
+  | 老语法单模块 512 条规则 | 4.42 → 4.60 s | 不变（在误差内） |
+  | 扁平砖头 1 组 × 256 块 | 3.59 → 3.37 s | 不变（在误差内） |
+  | 分层砖头 16 组 × 16 块 | 2.37 → 2.30 s | 不变（在误差内） |
+
 - 对并行编译的含义：两者互补。约束合并的算法改进针对大模块，以及单个模块的路径分析、调度，这些都是树枝并行覆盖不到的；树枝并行针对大量不同的小模块，这正是算法改进几乎无效的地方。
 - 由许多小模块组成的设计：砖头模块 `mkBrick` 含一个寄存器和一条规则，值参数 `k` 各不相同，每块都是不同的 key；组装模块 `mkGroup` 实例化若干块，顶层再实例化若干组。实测（8 核理论上限按"前端 + 生成时间 ÷ 8"估计，关键路径只有一块砖头加一个组加顶层，可以忽略）：
 

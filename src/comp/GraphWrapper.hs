@@ -3,7 +3,7 @@ module GraphWrapper (
                   makeGraph, addNodes, addEdge, addEdgesWithNodes,
                   graphNodes, graphEdges, graphNeighbors,
                   findCycles, tSort, tSortInt,
-                  findReachables, findReachablesIO,
+                  findReachables, findReachablesIO, findReachablesTo,
                   transposeGraph,
                   hasPath,
                   findPath,
@@ -31,6 +31,7 @@ import System.IO.Unsafe
 import Data.Maybe( mapMaybe)
 import qualified Data.List as L
 import qualified Data.Graph as G
+import qualified Data.Tree as T
 import qualified Data.Map as M
 import qualified Data.Set as S
 
@@ -226,6 +227,25 @@ findReachablesIO g@(Graph graph ordmap lookuptable _) vs = do
 
 findReachables :: Ord a => Graph a -> [a] -> [[ (a, [a])]]
 findReachables g vs = unsafePerformIO $ findReachablesIO g vs
+
+-- Like findReachables, for callers that only look up some target nodes:
+-- each list keeps only the nodes from which a target can be reached, with
+-- the same paths. Every node on a path to such a node can reach the target
+-- as well, so a search over these nodes alone visits them in the same
+-- order and from the same parents; it skips the nodes that lead to no
+-- target, which on long chains of logic are most of the graph.
+findReachablesTo :: Ord a => Graph a -> [a] -> [a] -> [[ (a, [a])]]
+findReachablesTo g@(Graph graph ordmap _ _) targets vs = unsafePerformIO $ do
+    g_immut <- freeze graph
+    let relevant = S.fromList $ concatMap T.flatten $
+                     G.dfs (G.transposeG g_immut) (mapMaybe (`M.lookup` ordmap) targets)
+        keep v = S.member v relevant
+        -- keep the order of the successors, which decides the paths
+        pruned = listArray (bounds g_immut)
+                   [ if keep v then filter keep (g_immut ! v) else []
+                   | v <- range (bounds g_immut) ]
+        pairToV (a,path) = (intToV g a, map (intToV g) path)
+    return [ map pairToV (reachable_withPath pruned (vToInt g v)) | v <- vs ]
 
 -- ----------
 
