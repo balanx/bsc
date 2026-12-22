@@ -3,7 +3,6 @@
 -- No generated package, flat interface declaration or wrapper symbol table.
 module PortBoundary (Boundary(..), Pin(..), boundary) where
 
-import Data.List (unzip4)
 import qualified Data.Set as S
 import CType (cTStr)
 import CSyntax
@@ -14,7 +13,7 @@ import FStringCompat (mkFString)
 import GenWrapUtils (mkTypeProxyExpr)
 import Id
 import NativePorts
-import PortLayout (Layout(..), layout, select, indexed, encodePortPath, checkPinNames)
+import PortLayout (Layout(..), layout, LayoutStep(..), foldLayout, stepsPath, encodePortPath, checkPinNames)
 import PortTypes (Shape(..), portShape, interfaceFields, isAuto)
 import Position
 import Pragma
@@ -56,7 +55,7 @@ boundary flags st (owner,absent) pos raw = do
                 node <- resolve (layout flags st t)
                 return (f,node)
         tree <- Bundle owner owner [] <$> mapM field fs
-        (fields,exports,bindings,value) <- walk "" [] (CVar top) tree
+        ((fields,exports,bindings),value) <- foldLayout pos setInternal leaf (CVar top) tree
         checkPinNames pos [(pinName p,pinPath p) | p <- fields]
         let pragma pin = PPalwaysReady [[pinName pin]] :
                          [PPalwaysEnabled [[pinName pin]] | pinKind pin == PortIn]
@@ -70,27 +69,18 @@ boundary flags st (owner,absent) pos raw = do
     top = setInternal (mk_dangling_id "__$top" pos)
     argument i = setInternal (mk_dangling_id ("__$raw_" ++ getIdBaseString i) (getPosition i))
     reference path = setInternal (mk_dangling_id ("__$ref_" ++ encodePortPath path) pos)
-    collect make children = do
-        (ps,es,ss,vs) <- unzip4 <$> sequence children
-        return (concat ps, concat es, concat ss, make vs)
-    walk path keys ref (Bundle cls _ _ fs) =
-        let field (f,node) =
-                let name = getIdBaseString f
-                    path' = if null path then name else path ++ "." ++ name
-                in walk path' (keys ++ [unQualId f]) (CSelect ref (setInternal f)) node
-            make values = Cinterface pos (Just cls)
-                [CLValue (setInternal (unQualId f)) [CClause [] [] v] [] | ((f,_),v) <- zip fs values]
-        in collect make (map field fs)
+    -- The pin of a field takes its path without the leading '.', and its
+    -- Verilog name from the field names and indices.
+    leaf steps ref node = let path = drop 1 (stepsPath steps)
+                          in walk path (map key steps) ref node
+    key (FieldStep f) = unQualId f
+    key (IndexStep j) = mk_dangling_id (show j) pos
     -- Empty arrays have no pin. They still need a distinct instance owner
     -- so that a later whole-group connection can check its direction.
     walk path _ _ (Array 0 _) =
         let i = reference path
             bind = portCall pos "bindGroup" [posLiteral pos,stringLiteralAt pos path,cToVector False []]
-        in return ([],[],[CSBind (CPVar i) Nothing [] bind],CVar i)
-    walk path keys ref (Array n elt) =
-        collect (cToVector False)
-            [walk (indexed path j) (keys ++ [mk_dangling_id (show j) pos]) (select pos ref j) elt
-                | j <- [0..n-1]]
+        in return (([],[],[CSBind (CPVar i) Nothing [] bind]),CVar i)
     walk path keys ref (Basic kind t fieldTy) = do
         let p = getPosition (last keys)
             name = setIdPosition p (flattenUSId keys)
@@ -117,4 +107,5 @@ boundary flags st (owner,absent) pos raw = do
         let bits = if n == 0 then tPrimUnit else tBitN n p
             method = if input then bits `fn` tAction_ else bits
             pin = Pin name path kind t method (CLam (Right top) toField) present
-        return ([pin | not missing],[CSExpr Nothing showPort],[stmt],CVar i)
+        return (([pin | not missing],[CSExpr Nothing showPort],[stmt]),CVar i)
+    walk _ _ _ _ = internalError "PortBoundary: a group is not a leaf"

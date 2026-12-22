@@ -252,6 +252,7 @@ end
 | [`IExpandPorts.mergePortBits`](../../src/comp/IExpandPorts.hs) | 独立驱动的位段在合并后仍需独立求值。否则高位接入运行时信号后，低位常量也会被误判为动态值，无法用于展开期条件。 |
 | [`TCheck`](../../src/comp/TCheck.hs) 的 `assign` 形式 | 左值路径按类型拆分。新增选择器时，同步扩展拆分规则和错误提示。 |
 | [`IExpandFinal`](../../src/comp/IExpandFinal.hs) 的占位替换 | 占位记录端口和位段，替换前先把切片收窄到所读的位。新增驱动或选择形式时，要保证选择能收窄到具体位段，否则会把同一端口不同位之间的依赖误报为环。 |
+| [`PortLayout.foldLayout`](../../src/comp/PortLayout.hs) | 遍历 `Layout` 树都用它：路径段、字段和下标的引用、接口值和向量值的重建都在这里，调用方只写基本端口和空向量这两种叶子上的动作，路径按需要用 `stepsPath` 写成字符串。整组操作、`<>` 的叶子列表和原生综合根都是它的调用方；综合根选择字段时加 `setInternal`，由参数给出。 |
 | [`PortTypes`](../../src/comp/PortTypes.hs) 和 [`PortLayout`](../../src/comp/PortLayout.hs) | 推断与展开共用 `requiredRelation`。避免在类型尚未确定时按字段名猜测方向，或在类型确定后跳过实际引用检查。 |
 | [`IExpandParams`](../../src/comp/IExpandParams.hs) 和 [`SpecKey`](../../src/comp/SpecKey.hs) | 增加参数类别时分别确定是否可内联、是否需要冻结、是否参与 key。混合容器中的引用和普通数据需分开处理。 |
 | [`IExpand`](../../src/comp/IExpand.hs) 和 [`SpecPlan`](../../src/comp/SpecPlan.hs) | 在 `finishInstancePorts` 前登记外部端口。父模块使用已完成的子模块定义，保持每次实例化的独立身份。不要为获取调度结果而重跑模块体。 |
@@ -261,7 +262,7 @@ end
 
 新增端口原语时，核对 [Prelude](../../src/Libraries/Base1/Prelude.bs) 的类型、[Prim](../../src/comp/Prim.hs) 的构造、前端生成的参数顺序和 [IExpand](../../src/comp/IExpand.hs) 的分派。
 
-已知的代码结构问题（同一棵 `Layout` 树的多套遍历、按字符串名调用 Prelude 端口函数、用函数名当语法标记、端口路径的多种表示等）记在[报告的"代码结构"](report.md#21-代码结构记录暂不处理)中，修改相关代码时一并考虑。
+已知的代码结构问题（按字符串名调用 Prelude 端口函数、用函数名当语法标记、端口路径的多种表示等）记在[报告的"代码结构"](report.md#21-代码结构记录暂不处理)中，修改相关代码时一并考虑。
 
 ### 1.9 前端与展开器之间的约定
 
@@ -624,7 +625,7 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 73 个文件，新增 19 个（3,061 行），修改 54 个（增 3,322 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 73 个文件，新增 19 个（3,073 行），修改 54 个（增 3,322 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
@@ -634,8 +635,8 @@ def suffix(key):
 | [`PortTypes.hs`](../../src/comp/PortTypes.hs) | 299 | 端口类型的结构识别（`portNode`）和分类（`portShape`），方法结果、老语法提供者的检查，`Flipped` 的接收者类型，连线两端的类型等式（`groupEquations`） |
 | [`PortResolve.hs`](../../src/comp/PortResolve.hs) | 77 | 读入导入签名后，补组合接口的对偶类型和数据叶子需要的约束 |
 | [`PortDecls.hs`](../../src/comp/PortDecls.hs) | 71 | 生成组合接口的翻转对偶类型（`addCompositeTypes`） |
-| [`PortLayout.hs`](../../src/comp/PortLayout.hs) | 232 | 具体接口的布局树（`Layout`）、整组操作（`groupExpr`）、`<>` 连线（`connectionExpr`，组合接口和基本端口）、引脚重名检查 |
-| [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 120 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
+| [`PortLayout.hs`](../../src/comp/PortLayout.hs) | 253 | 具体接口的布局树（`Layout`）及其遍历（`foldLayout`）、整组操作（`groupExpr`）、`<>` 连线（`connectionExpr`，组合接口和基本端口）、引脚重名检查 |
+| [`PortBoundary.hs`](../../src/comp/PortBoundary.hs) | 111 | 原生综合根的引脚，以及两端的投影和构造（方案 C） |
 | [`PortPaths.hs`](../../src/comp/PortPaths.hs) | 38 | 把端口访问拆成根表达式和字段、下标、切片 |
 | [`PortRange.hs`](../../src/comp/PortRange.hs) | 136 | 动态下标的候选范围、切片宽度和字段的打包位范围 |
 | [`IExpandPorts.hs`](../../src/comp/IExpandPorts.hs) | 416 | 展开期的端口身份、覆盖范围和持续驱动，整组连线的方向检查 |

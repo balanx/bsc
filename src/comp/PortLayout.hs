@@ -3,13 +3,14 @@
 -- The layout retains nominal identity separately from the leaf types.
 module PortLayout (
     GroupOp(..), groupOp, groupExpr, connectionExpr, legacyProvider,
-    Layout(..), layout, select, indexed, encodePortPath, checkPinNames
+    Layout(..), layout, LayoutStep(..), foldLayout, stepsPath, encodePortPath, checkPinNames
     ) where
 
 import Control.Monad (unless, when)
+import Data.Functor.Identity (runIdentity)
 import Data.List (intercalate)
 import qualified Data.Map.Strict as M
-import Error (EMsg, ErrMsg(..))
+import Error (EMsg, ErrMsg(..), internalError)
 import CSyntax
 import CSyntaxUtil
 import CType (tyConArgs, getTNum, isTNum)
@@ -71,30 +72,24 @@ layout flags st = walk []
 groupExpr :: Flags -> SymTab -> GroupOp -> Position -> String -> CType -> Either String CExpr
 groupExpr flags st op pos name ty = do
     tree <- layout flags st ty
-    let (stmts,result) = collect name (CVar arg) tree
+    let (stmts,result) = runIdentity (foldLayout pos id leaf (CVar arg) tree)
         ret = CSExpr Nothing (cVApply (idReturn pos) [result])
     return (CLam (Right arg) (Cdo False (stmts ++ [ret])))
   where
     arg = temp "group"
     temp n = setInternal (mk_dangling_id ("__$port_" ++ n) pos)
-    collect path ref (Bundle i _ _ fs) =
-      let field (f,sub) = collect (path ++ "." ++ getIdBaseString f) (CSelect ref f) sub
-          (ss,es) = unzip (map field fs)
-          defs = [CLValue (setInternal (unQualId f)) [CClause [] [] e] [] | ((f,_),e) <- zip fs es]
-      in (concat ss,Cinterface pos (Just i) defs)
+    leaf steps ref node = return (operation (name ++ stepsPath steps) steps ref node)
     -- Allocate a nested empty Vector as its own group. Its owner cannot
     -- be recovered from leaf handles because none will be allocated.
-    collect path ref (Array 0 _)
-      | path /= name, op == Allocate || op == Register =
+    operation path steps ref (Array 0 _)
+      | not (null steps), op == Allocate || op == Register =
           let binder = temp (encodePortPath path)
               common = [posLiteral pos,stringLiteralAt pos path]
               make | op == Allocate = portCall pos "newGroup" common
                    | otherwise = portCall pos "bindGroup" (common ++ [ref])
           in ([CSBind (CPVar binder) Nothing [] make], CVar binder)
-    collect path ref (Array n sub) =
-      let (ss,es) = unzip [collect (indexed path j) (select pos ref j) sub | j <- [0..n-1]]
-      in (concat ss,cToVector False es)
-    collect path ref (Basic dir _ ft) =
+      | otherwise = ([],cToVector False [])
+    operation path _ ref (Basic dir _ ft) =
       let raw = noRead ref
           binder = temp (encodePortPath path)
           wire = temp ("wire$" ++ encodePortPath path)
@@ -115,6 +110,7 @@ groupExpr flags st op pos name ty = do
            Absent -> ([],portCall pos (if input then "absentInput" else "absentOutput") common)
            Register -> put (if input then "bindInput" else "bindOutput") (common ++ [raw])
            Expose -> ([CSExpr Nothing (portCall pos (if input then "exposeInput" else "exposeOutput") [raw])],raw)
+    operation _ _ _ _ = internalError "PortLayout.groupExpr: a group is not a leaf"
 
 -- An empty vector needs a binder but no pin. Preserve field and index
 -- boundaries even when two paths flatten to the same Verilog name.
@@ -132,18 +128,43 @@ select :: Position -> CExpr -> Integer -> CExpr
 select p obj j = cVApply (idPrimSelectFn p)
     [posLiteral p,obj,CHasType (numLiteralAt p j) (CQType [] tInteger)]
 
-indexed :: String -> Integer -> String
-indexed x j = x ++ "[" ++ show j ++ "]"
+-- A field or an index on the way from a root interface to one of its nodes.
+data LayoutStep = FieldStep Id | IndexStep Integer
+
+-- The steps written as a suffix of the root: ".f[1].g".
+stepsPath :: [LayoutStep] -> String
+stepsPath = concatMap step
+  where
+    step (FieldStep f) = "." ++ getIdBaseString f
+    step (IndexStep j) = "[" ++ show j ++ "]"
+
+-- Visit the basic ports and empty vectors of a layout with their steps
+-- and references. Groups rebuild their interface or vector value from
+-- the values of their children. The selection of a field is given,
+-- because a synthesis boundary selects internal fields.
+foldLayout :: (Monad m, Monoid w) => Position -> (Id -> Id) ->
+              ([LayoutStep] -> CExpr -> Layout -> m (w,CExpr)) ->
+              CExpr -> Layout -> m (w,CExpr)
+foldLayout pos field leaf = go []
+  where
+    go steps ref (Bundle i _ _ fs) = do
+        rs <- sequence [go (steps ++ [FieldStep f]) (CSelect ref (field f)) sub | (f,sub) <- fs]
+        let defs = [CLValue (setInternal (unQualId f)) [CClause [] [] v] [] | ((f,_),(_,v)) <- zip fs rs]
+        return (mconcat (map fst rs), Cinterface pos (Just i) defs)
+    go steps ref node@(Array 0 _) = leaf steps ref node
+    go steps ref (Array n sub) = do
+        rs <- sequence [go (steps ++ [IndexStep j]) (select pos ref j) sub | j <- [0..n-1]]
+        return (mconcat (map fst rs), cToVector False (map snd rs))
+    go steps ref node = leaf steps ref node
 
 type Leaf = (String,Layout,CExpr)
 
-flatten :: Position -> String -> CExpr -> Layout -> [Leaf]
-flatten pos path ref leaf@Basic{} = [(path,leaf,noRead ref)]
-flatten pos path ref empty@(Array 0 _) = [(path,empty,ref)]
-flatten pos path ref (Array n elt) = concat
-    [flatten pos (indexed path j) (select pos ref j) elt | j <- [0..n-1]]
-flatten pos path ref (Bundle _ _ _ fs) = concat
-    [flatten pos (path ++ "." ++ getIdBaseString f) (CSelect ref f) sub | (f,sub) <- fs]
+-- The leaves under a reference, with paths written as suffixes.
+flatten :: Position -> CExpr -> Layout -> [Leaf]
+flatten pos ref tree = fst (runIdentity (foldLayout pos id leaf ref tree))
+  where
+    leaf steps r node@Basic{} = return ([(stepsPath steps,node,noRead r)],r)
+    leaf steps r node = return ([(stepsPath steps,node,r)],r)
 
 -- Retain the nominal relation even when a vector has no leaf pairs.
 typeRelation :: Layout -> Layout -> Maybe PortRelation
@@ -168,8 +189,8 @@ connectionExpr flags st pos both (l,leftSide,lt) (r,rightSide,rt) = do
       _ -> return ()
     let x = mk_dangling_id "$left" pos
         y = mk_dangling_id "$right" pos
-        ls = flatten pos "" (CVar x) a
-        rs = flatten pos "" (CVar y) b
+        ls = flatten pos (CVar x) a
+        rs = flatten pos (CVar y) b
         pairs = zip ls rs
         describe ((f,_,_),(g,_,_)) = l ++ f ++ " and " ++ r ++ g
         describeAll [] = l ++ " and " ++ r

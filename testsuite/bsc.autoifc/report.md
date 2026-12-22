@@ -8,7 +8,7 @@
 
 ### 1.1 当前回归
 
-2026-12-21 在 Linux 上用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库都由分支 `autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口 `<>` 的修改重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时约 10 分钟（9 分 58 秒）。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。881 个 `.exp` 各自的 `testrun.sum` 合计 26,558 项通过，133 项预期失败，0 项意外失败，没有 unresolved 或 untested 项。此后没有修改源码，只在 native 组补充了 10 项检查（`<>` 两端对调、一个来源连多个目标），单独运行 native 组 424 项全部通过，全部用例合计 **26,568 项通过，133 项预期失败，0 项意外失败**。比 `autoifc` v1.2 的全回归多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
+2026-12-22 在 Linux 上用测试套件自带的并行目标运行：编译器由分支 `autoifc` 的 v0.2.1（`730141d5`）加上 `foldLayout` 重构重建，在 `testsuite/` 下执行 `make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时约 9.5 分钟。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。这次只重建了编译器，bsc.lib 的 `Divide`、`SquareRoot` 和 bsc.bluesim 的 `misc` 因 Bluesim 运行库和标准库的版本与编译器不一致而失败（S0005 和版本警告）；按[附录 A](#a1-linux) 重建两者后单独重跑这三个目录，全部通过。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,568 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。重构前后，bsc.autoifc 全部用例生成的 238 个 RTL 文件除版本行外逐字节相同。比 `autoifc` v1.2 的全回归多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
 
 | 范围 | 通过 | 预期失败 | 意外失败 |
 |---|---:|---:|---:|
@@ -294,19 +294,18 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 
 ### 2.1 代码结构（记录，暂不处理）
 
-端口树遍历和 Prelude 协议重构之后，复查新语法的改动。第 1–6、8 项与之同类：同一结构的多套遍历，或靠字符串名、整数暗号约定的隐式协议；第 7、9 项是样板代码和死代码。
+端口树遍历和 Prelude 协议重构之后，复查新语法的改动。第 1–5、7 项与之同类：同一结构的多套识别，或靠字符串名、整数暗号约定的隐式协议；第 6、8 项是样板代码和死代码。`Layout` 树原有三套遍历，已统一为 `PortLayout.foldLayout`。
 
 | 编号 | 问题 | 证据 | 建议 | 优先级 |
 |---|---|---|---|---|
-| 1 | 同一棵 `Layout` 树有三套遍历，各自拼路径（`path ++ "." ++ name`、`indexed`）、构造引用（`CSelect`、`select`）、处理空数组、按方向选 Prelude 调用 | [`PortLayout.groupExpr`](../../src/comp/PortLayout.hs) 的 `collect`、`PortLayout.flatten`、[`PortBoundary.boundary`](../../src/comp/PortBoundary.hs) 的 `walk` | 提供 `foldLayout` 统一路径和引用，三处只写叶子上的动作 | 高，改动小 |
-| 2 | 按方向选 Prelude 函数的逻辑重复，且按字符串名：`bindInput`/`bindOutput`/`bindGroup` 在 `NativePorts`、`PortLayout`、`PortBoundary`；`exposeInput`/`exposeOutput` 在 `PortLayout`、`PortBoundary`、`GenWrap`；`absentInput`/`absentOutput` 在 `PortLayout`、`PortBoundary`、`CVParserPorts`。Prelude 的 47 个 `__` 函数以字符串散落在约 10 个模块，拼错要到运行时才发现 | 同左 | 在 `NativePorts` 中放一张表，如 `portOp :: PortOp -> PortKind -> String` | 高，改动小 |
-| 3 | 用函数名当语法标记：`assign__` 在 Prelude 中没有定义，解析器生成 `CApply (CVar assign__) [...]`，由 TCheck 按名字改写；`connectGroups__` 在解析器、TCheck、`PortLayout` 等处共 9 次按名字特殊处理；空向量的归属借用 `newGroup__`/`bindGroup__` 的 `Id` 记录在惰性数组的 `ICon` 中，再按名字反推 | [`TCheck.hs`](../../src/comp/TCheck.hs) 的 `assign` 分支，[`IExpandPorts.markEmpty`、`emptySide`](../../src/comp/IExpandPorts.hs) | `assign` 改用专门的语法构造或已定义的原语；空向量的归属用明确的字段或 `PortSide__` 记录 | 中，涉及解析器、TCheck 和展开器之间的约定 |
-| 4 | 端口路径有 5 种表示，转换各写各的：`PortStep` 列表（[`PortPaths`](../../src/comp/PortPaths.hs)）、点号字符串 `a.b[1]`（`PortLayout` 2 处、`PortBoundary` 1 处）、把表达式打印成文字（`CVParserPorts` 的 `pvpString`）、编码名 `$f`/`$i`/`$e`（`encodePortPath`）、扁平引脚名 `a_b_1`（`flattenUSId`）；`GenWrap.portPath` 还从 `WrapField` 的字符串反推路径 | 同左 | 只用一个 `PortPath` 类型，显示、编码、引脚名在一处生成 | 中 |
-| 5 | 端口编号用负数作暗号：`portId__ = -1` 表示尚未登记，`-2` 表示端口不存在，`portPresent__` 靠比较 `-2` 判断 | `Prelude.bs` 的 `absentPort__` | 改为有名字的构造器；展开器直接读这个整数，要连带修改 IExpand | 低，改动中等 |
-| 6 | IType 层还有一套结构识别：`portReference`、`emptyPortVector`、`groupElement` 再认一遍 `Vector`、接口和基本端口；端口树重构只统一了 CType 层的 `portNode` | [`IExpandPorts`](../../src/comp/IExpandPorts.hs) | 提供 IType 版的结构识别 | 低 |
-| 7 | 原语处理的样板代码：IExpand 中 14 个端口原语，`evalPosition posE` 重复 16 次，`evalString nameE` 重复 8 次 | [`IExpand.hs`](../../src/comp/IExpand.hs) 的 `handlePrim` | 抽一个取位置和名字的辅助函数 | 低 |
-| 8 | 成对的方向变体多：`readInput`/`readOutput`、`inputSink`/`outputSink`、`inputEndpoint`/`outputEndpoint`、`exposeInput`/`exposeOutput`、`absentInput`/`absentOutput` | `Prelude.bs` | 用类型类或统一的端点类型合并 | 低 |
-| 9 | 死代码：`NativePorts.Access` 的 `Reading` 从未被构造，`portExtent` 中对它的分支是删除读取检查后留下的 | [`NativePorts.portExtent`](../../src/comp/NativePorts.hs) | 删除 `Access`，`portExtent` 只保留驱动的情形 | 低 |
+| 1 | 按方向选 Prelude 函数的逻辑重复，且按字符串名：`bindInput`/`bindOutput`/`bindGroup` 在 `NativePorts`、`PortLayout`、`PortBoundary`；`exposeInput`/`exposeOutput` 在 `PortLayout`、`PortBoundary`、`GenWrap`；`absentInput`/`absentOutput` 在 `PortLayout`、`PortBoundary`、`CVParserPorts`。Prelude 的 47 个 `__` 函数以字符串散落在约 10 个模块，拼错要到运行时才发现 | 同左 | 在 `NativePorts` 中放一张表，如 `portOp :: PortOp -> PortKind -> String` | 高，改动小 |
+| 2 | 用函数名当语法标记：`assign__` 在 Prelude 中没有定义，解析器生成 `CApply (CVar assign__) [...]`，由 TCheck 按名字改写；`connectGroups__` 在解析器、TCheck、`PortLayout` 等处共 9 次按名字特殊处理；空向量的归属借用 `newGroup__`/`bindGroup__` 的 `Id` 记录在惰性数组的 `ICon` 中，再按名字反推 | [`TCheck.hs`](../../src/comp/TCheck.hs) 的 `assign` 分支，[`IExpandPorts.markEmpty`、`emptySide`](../../src/comp/IExpandPorts.hs) | `assign` 改用专门的语法构造或已定义的原语；空向量的归属用明确的字段或 `PortSide__` 记录 | 中，涉及解析器、TCheck 和展开器之间的约定 |
+| 3 | 端口路径有 5 种表示，转换各写各的：`PortStep` 列表（[`PortPaths`](../../src/comp/PortPaths.hs)）、点号字符串 `a.b[1]`（由 `PortLayout.stepsPath` 生成）、把表达式打印成文字（`CVParserPorts` 的 `pvpString`）、编码名 `$f`/`$i`/`$e`（`encodePortPath`）、扁平引脚名 `a_b_1`（`flattenUSId`）；`GenWrap.portPath` 还从 `WrapField` 的字符串反推路径 | 同左 | 只用一个 `PortPath` 类型，显示、编码、引脚名在一处生成 | 中 |
+| 4 | 端口编号用负数作暗号：`portId__ = -1` 表示尚未登记，`-2` 表示端口不存在，`portPresent__` 靠比较 `-2` 判断 | `Prelude.bs` 的 `absentPort__` | 改为有名字的构造器；展开器直接读这个整数，要连带修改 IExpand | 低，改动中等 |
+| 5 | IType 层还有一套结构识别：`portReference`、`emptyPortVector`、`groupElement` 再认一遍 `Vector`、接口和基本端口；端口树重构只统一了 CType 层的 `portNode` | [`IExpandPorts`](../../src/comp/IExpandPorts.hs) | 提供 IType 版的结构识别 | 低 |
+| 6 | 原语处理的样板代码：IExpand 中 14 个端口原语，`evalPosition posE` 重复 16 次，`evalString nameE` 重复 8 次 | [`IExpand.hs`](../../src/comp/IExpand.hs) 的 `handlePrim` | 抽一个取位置和名字的辅助函数 | 低 |
+| 7 | 成对的方向变体多：`readInput`/`readOutput`、`inputSink`/`outputSink`、`inputEndpoint`/`outputEndpoint`、`exposeInput`/`exposeOutput`、`absentInput`/`absentOutput` | `Prelude.bs` | 用类型类或统一的端点类型合并 | 低 |
+| 8 | 死代码：`NativePorts.Access` 的 `Reading` 从未被构造，`portExtent` 中对它的分支是删除读取检查后留下的 | [`NativePorts.portExtent`](../../src/comp/NativePorts.hs) | 删除 `Access`，`portExtent` 只保留驱动的情形 | 低 |
 
 ### 2.2 特性拆分提交（记录，提交时处理）
 
