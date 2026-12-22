@@ -17,13 +17,13 @@ Error: "Bug782_Div_mkDivide_firstProvisos.bsv", line 28, column 8: (T0030)
     Add#(3, fra_d, int_ex)
     IsModule#(_m__, _c__)
   The following additional provisos are needed:
-    Add#(i__, TAdd#(int_q, fra_n), TAdd#(fra_d, TAdd#(int_d, d__)))
+    Add#(i__, TAdd#(int_d, fra_d), TAdd#(TAdd#(int_q, e__), fra_n))
       Introduced at the following locations:
 	"Bug782_Div_mkDivide_firstProvisos.bsv", line 92, column 63
-    Add#(j__, TAdd#(int_n, fra_n), TAdd#(fra_d, TAdd#(int_d, d__)))
+    Add#(j__, TAdd#(int_q, fra_n), TAdd#(fra_d, TAdd#(int_d, d__)))
       Introduced at the following locations:
 	"Bug782_Div_mkDivide_firstProvisos.bsv", line 92, column 63
-    Add#(k__, TAdd#(int_d, fra_d), TAdd#(TAdd#(int_q, e__), fra_n))
+    Add#(k__, TAdd#(int_n, fra_n), TAdd#(fra_d, TAdd#(int_d, d__)))
       Introduced at the following locations:
 	"Bug782_Div_mkDivide_firstProvisos.bsv", line 92, column 63
   The type variables are from the following positions:

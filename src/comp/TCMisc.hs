@@ -276,37 +276,59 @@ expTFun (TAp f a) = do
         return (vfs++vas, TAp f' a')
 expTFun t = return ([], t)
 
--- This is faster than the old joinCtxs in the pathological case
--- where no contexts are found because we discover that with
--- an O (n log n) sort, instead of an O(n^2) scan
--- We sort by the class, the fundep pattern used and the compressed tyvars
--- More complex, so possibly less efficient than scanning
--- when a suitable match is found early in the list
--- Hopefully a good trade-off
--- XXX For efficiency, we should "join in parallel",
--- i.e. attempt to merge possible substitutions
--- so that we can handle more than one duplicate pred at once
-joinCtxs :: [TyVar] -> [VPred] -> Maybe ([VPred], Subst, SolvedBind)
-joinCtxs bound_tyvars vps = listToMaybe (mapMaybe matchBlobs joined_blob_list)
-  where blob_list = [((c, n, boolCompress (map not bs) ts), vp) |
-                     vp@(VPred _ (PredWithPositions (IsIn c ts) _)) <- vps,
-                     (n, bs) <- zip [0..] (funDeps c)]
-        joined_blob_list = joinByFst blob_list
-        matchPreds n (VPred i pp@(PredWithPositions (IsIn c ts) pos))
-                     (VPred i' pp'@(PredWithPositions (IsIn _ ts') pos')) = do
-          let bs = funDeps c !! n
-          -- we could try to capture and use numeric equalities here
-          -- but that would require being on the TI monad,
-          -- which doesn't seem worth it
-          (s, []) <- mgu bound_tyvars (boolCompress bs ts) (boolCompress bs ts')
-          let p'' = VPred i' (PredWithPositions (IsIn c ts') (pos' ++ pos))
-              rs  = p'':[ vp | vp@(VPred j _) <- vps, j /= i && j /= i']
-              pr = removePredPositions pp
-              b = (i, predToType (apSub s pr), CVar i')
-              sb = mkSolvedBind b False -- Joining equivalent predicates, not recursive
-          return (rs, s, sb)
-        -- uniquePairs because we need to try every possible pair of matching VPreds
-        matchBlobs ((_,n,_), vps) = listToMaybe $ mapMaybe (uncurry (matchPreds n)) $ uniquePairs vps
+-- Join duplicate predicates: two predicates of one class whose arguments
+-- agree at the determining positions of one of its functional dependencies.
+-- Unify their arguments, drop the earlier predicate and bind its dictionary
+-- to the later one.
+-- One call groups the predicates once, by the class, the dependency and the
+-- compressed arguments (an O(n log n) sort), and joins every duplicate that
+-- the groups give. The old version joined only the first pair and grouped
+-- all predicates again for the next one, about O(n^2 log n) for n
+-- duplicates. joinNeededCtxs calls this until nothing is joined, because a
+-- substitution can make more predicates equal.
+-- The remaining predicates keep their order in the input. Within a group,
+-- each predicate joins into the first earlier one that it unifies with.
+joinCtxs :: [TyVar] -> [VPred] -> Maybe ([VPred], Subst, SolvedBinds)
+joinCtxs bound_tyvars vps
+  | not joined = Nothing
+  | otherwise = Just (remaining, s_final, sbs_final)
+  where
+    blob_list = [((c, n, boolCompress (map not bs) ts), i) |
+                 VPred i (PredWithPositions (IsIn c ts) _) <- vps,
+                 (n, bs) <- zip [0..] (funDeps c)]
+    groups = [(n, is) | ((_, n, _), is) <- joinByFst blob_list, not (null (drop 1 is))]
+    initial = M.fromList [(i, vp) | vp@(VPred i _) <- vps]
+    (final_map, s_final, sbs_final, joined) =
+        foldl' joinGroup (initial, nullSubst, emptySBs, False) groups
+    remaining = [apSub s_final vp | VPred i _ <- vps, Just vp <- [M.lookup i final_map]]
+
+    joinGroup st (n, is) = members n st [] is
+    -- reps: the earlier members still present, in order
+    members _ st _ [] = st
+    members n st@(preds, s, sbs, _) reps (j:js) =
+      case M.lookup j preds of
+        Nothing -> members n st reps js
+        Just vpj ->
+          case listToMaybe [(r, x) | r <- reps, Just vpr <- [M.lookup r preds],
+                                    Just x <- [joinPair n s vpr vpj]] of
+            Just (r, (vp', s', sb)) ->
+              members n (M.insert j vp' (M.delete r preds), s' @@ s, fromSB sb <++ sbs, True)
+                      (j : filter (/= r) reps) js
+            Nothing -> members n st (reps ++ [j]) js
+
+    -- join the earlier predicate into the later one
+    joinPair n s (VPred i pp) (VPred i' pp') = do
+        let PredWithPositions pr@(IsIn c ts) pos = apSub s pp
+            PredWithPositions (IsIn _ ts') pos' = apSub s pp'
+            bs = funDeps c !! n
+        -- we could try to capture and use numeric equalities here
+        -- but that would require being on the TI monad,
+        -- which doesn't seem worth it
+        (s1, []) <- mgu bound_tyvars (boolCompress bs ts) (boolCompress bs ts')
+        let p'' = VPred i' (PredWithPositions (IsIn c ts') (pos' ++ pos))
+            b = (i, predToType (apSub s1 pr), CVar i')
+        -- joining equivalent predicates, not recursive
+        return (p'', s1, mkSolvedBind b False)
 
 -- This function is successful if the list of VPred is empty, indicating
 -- that the pred was fully satisfied.  In which case, the bindings and subst
@@ -457,10 +479,7 @@ joinNeededCtxs' s sbs ps = do
   case (joinCtxs bvs ps) of
     Nothing ->
         return (ps, s, sbs)
-    Just (ps', s', sb) ->
-        let (changed_rs, unchanged_rs) = split_rs s' ps'
-            rs' = (apSub s' changed_rs) ++ unchanged_rs
-        in joinNeededCtxs' (s' @@ s) (fromSB sb <++ sbs) rs'
+    Just (ps', s', sbs') -> joinNeededCtxs' (s' @@ s) (sbs' <++ sbs) ps'
 
 -- as we commit to substitutions, we extend the monad with them
 -- we preserve them this far so we can efficiently decide which

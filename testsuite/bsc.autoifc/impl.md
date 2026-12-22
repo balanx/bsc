@@ -643,7 +643,7 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 73 个文件，新增 19 个（3,099 行），修改 54 个（增 3,325 行，删 663 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 74 个文件，新增 19 个（3,099 行），修改 55 个（增 3,379 行，删 698 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
@@ -681,6 +681,7 @@ def suffix(key):
 |  | [`Pragma.hs`](../../src/comp/Pragma.hs)（+32）、[`PragmaCheck.hs`](../../src/comp/PragmaCheck.hs)（+16/−1）、[`CVPrint.hs`](../../src/comp/CVPrint.hs)（+1） | 新属性 `PPNativeModule`、`PPNativeAlias`、`PPNativeChildren`、`PPOutputRegs`、`RPNativeConnection`、`PINativeIfc`、`PIComposite`；原生综合边界同样按扁平字段名检查方法属性 |
 |  | [`CSyntaxUtil.hs`](../../src/comp/CSyntaxUtil.hs)（+6） | `cToVector` |
 | 类型检查 | [`TCheck.hs`](../../src/comp/TCheck.hs)（+251/−21） | `assign` 和 `connectGroups` 的类型推断（两端按端口引用检查），端口读取的去糖，写端口的检查，Classic 包使用原生模块（T0160） |
+|  | [`TCMisc.hs`](../../src/comp/TCMisc.hs)（+54/−35） | 约束合并 `joinCtxs` 一次分组后合并各组全部重复谓词，不再每轮只合并一对；与新语法无关，老语法和 Classic 同样受益，见[报告的编译性能](report.md#23-编译性能)。剩余谓词保持输入顺序，同组内较早的谓词并入较晚的那个 |
 |  | [`TypeCheck.hs`](../../src/comp/TypeCheck.hs)（+119/−18）、[`TIMonad.hs`](../../src/comp/TIMonad.hs)（+81/−8） | 原生模块按引用关系一遍补约束（`inferNatives`）；记录实例与类型形参的对应，推不出时报 T0163 |
 |  | [`ContextErrors.hs`](../../src/comp/ContextErrors.hs)（+28/−4） | `Flipped` 用于非组合接口时只报一条 T0031；原生模块的约束补到模块类型上 |
 |  | [`GenSign.hs`](../../src/comp/GenSign.hs)（+5/−3） | 只有 `deriving(Bits)` 的结构体在签名中带 `Bits`，表示按声明顺序打包 |
@@ -716,6 +717,7 @@ def suffix(key):
 | [`testsuite/bsc.bluetcl/packages/expandPorts/`](../bsc.bluetcl/packages/expandPorts/) | 13 个期望随 `expandPorts` 的位序更新：位段按 `pack` 的位序对应 |
 | `testsuite/bsc.options/` | 13 个期望：帮助和选项列表多了 3 个新选项 |
 | `testsuite/bsc.interra/preprocessorTestcases/define/` | 1 个期望：解析错误提示的候选 token 多了 `#` |
+| `bsc.typechecker/numeric`（3 个）、`bsc.interra/messages/EContextReduction`、`EContextReductionVar`、`bsc.interra/bugs/bugID263`、`bsc.bugs/bluespec_inc/b1720` | 7 个期望：约束合并改变后，类型错误中缺少的约束列出的先后、生成的类型变量名和可交换参数的写法不同；错误码、位置和条数不变 |
 | `testsuite/config/unix.exp`、`cleanonly.mk`、`.gitignore` | 计算具体化默认名的 `spec_name`；`make clean` 删除 `*.vlist`；忽略 `__pycache__` 和 `*.got.vh` |
 | [`util/bluetcl-scripts/`](../../util/bluetcl-scripts/) | `portUtil.tcl`（+191/−506）、`expandPorts.tcl`（+4/−6）：位序按 `pack`，默认展开模块自己的接口，保留自定义 `Bits` 的整体编码 |
 | [syntax.md](syntax.md)、本文件、[report.md](report.md) | 新增 |
