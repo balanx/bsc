@@ -290,7 +290,7 @@ let p <- mkRelay#(Bit#(8));       // 合法
 
 - Verilog 端口名沿用 BSC 现有规则:
   - 基本端口默认使用声明名，如 `a`、`sum`。启用 `-remove-dollar` 后，含 `$` 的 Verilog 标识符按 BSC 规则改名。
-  - `Clock`、`Reset` 参数生成的 Verilog 端口沿用 BSC 的命名规则, 如 `CLK_c2`、`RST_N_r2`
+  - `Clock`、`Reset` 参数以参数名作为 Verilog 端口名, 如 `c2`、`r2`（老语法为 `CLK_c2`、`RST_N_r2`）。门控时钟的门控端口沿用 BSC 的规则, 如 `CLK_GATE_c2`, 仍受 `gate_prefix` 控制。`clock_prefix`、`reset_prefix` 和 `-reset-prefix` 只改变默认的 `CLK`、`RST_N`。参数名与默认时钟或复位的端口名相同时报 P0183
   - 子接口端口是`子接口名_端口名`, Vector 子接口是`子接口名_下标_端口名`, 如`si_ready`、`ci_0_ready`
   - 拼出来的名字和其它端口重名(如基本端口`si_ready`和子接口端口`si.ready`)时报错, 指出两个端口
 
@@ -464,8 +464,8 @@ module (Clock c2) mkCdc (
         output #(8) q2
 );
 
-let a <- mkCdc(c3);        // key 为 P::mkCdc，生成 mkCdc，有 CLK_c2 和 q2
-let b <- mkCdc(noClock);   // key 为 P::mkCdc|c2=noClock，生成 mkCdc_2b0fd7909ef1fe66，没有 CLK_c2 和 q2
+let a <- mkCdc(c3);        // key 为 P::mkCdc，生成 mkCdc，有 c2 和 q2
+let b <- mkCdc(noClock);   // key 为 P::mkCdc|c2=noClock，生成 mkCdc_2b0fd7909ef1fe66，没有 c2 和 q2
 ```
 
 #### 4.5.4 同名端口
@@ -506,7 +506,7 @@ let q <- mkBar#(2);   assign q.d = b;   // d 为 Bool，引脚 input d
 
 - **`output reg` 使用模块的默认时钟和复位。**
   - 有初值时同步复位为初值，复位条件沿用 BSC 的 `BSV_RESET_VALUE`，正复位由 `BSV_POSITIVE_RESET` 控制；没有初值时不复位。
-  - 父模块用 `reset_by` 指定实例的复位，如 `mkCount(reset_by r2)` 连接 `.RST_N(RST_N_r2)`；用 `reset_by noReset` 时，复位端口接无效电平，寄存器不复位。`-reset-prefix` 同时改变复位端口名和复位条件。
+  - 父模块用 `reset_by` 指定实例的复位，如 `mkCount(reset_by r2)` 连接 `.RST_N(r2)`；用 `reset_by noReset` 时，复位端口接无效电平，寄存器不复位。`-reset-prefix` 同时改变默认复位的端口名和复位条件，`Reset` 参数的端口仍用参数名。
   - 模块的其他 `Clock`、`Reset` 参数不影响 `output reg`。需要异步复位或其他时钟、复位域时，用内部寄存器（如 `mkRegA`，或带 `clocked_by`、`reset_by` 的寄存器）驱动普通 `output`，如 `assign y = r;`。
 
 - 模块体里用`reg T r [= e];`声明寄存器, 写法同端口列表里的`output reg`: 有`= e`同`Reg#(T) r <- mkReg(e);`, 没有同`Reg#(T) r <- mkRegU;`
@@ -537,7 +537,7 @@ endmodule
   - 两个端口同名、拼出的 Verilog 端口名重名（见 §4.3），或用户实例与 Verilog 端口同名（如 `si_ready`，G0027）时报错。
   - 普通变量在内层遮蔽外层变量时告警 P0102。
   - 自动生成的内部实例与端口或用户实例重名时，只改内部实例名。循环、函数里创建的实例自动加后缀，如 `r_0`、`r_1`。
-  - 读取端口生成的内部信号以端口名命名。例如读输入 `x` 生成 `x_BIT_0_CONCAT_x_BITS_1_TO_0___d4`，同时读 `output reg cnt` 和 `x` 生成 `IF_cnt_BIT_0_THEN_x_ELSE_1___d4`，不出现实现端口用的旁路线 `x_w`（`x_w_wget…`）和寄存器 `cnt_reg`。`output reg` 的写使能和写入值仍是寄存器实例的信号 `cnt_reg$EN`、`cnt_reg$D_IN`。其余内部名沿用 BSC 的规则，与老语法相同，见下表。具体化的默认模块名带哈希，见 §8.3。
+  - 读取端口生成的内部信号以端口名命名。例如读输入 `x` 生成 `x_BIT_0_CONCAT_x_BITS_1_TO_0___d4`，同时读 `output reg cnt` 和 `x` 生成 `IF_cnt_BIT_0_THEN_x_ELSE_1___d4`，不出现实现端口用的旁路线 `x_w`（`x_w_wget…`）和寄存器 `cnt_reg`。`output reg` 的写入值和写使能与模块内声明的寄存器一样以端口名命名，为 `cnt$D_IN`、`cnt$EN`；模块内另有用户声明的寄存器 `cnt_reg` 时，它保留自己的 `cnt_reg$D_IN`、`cnt_reg$EN`。其余内部名沿用 BSC 的规则，与老语法相同，见下表。具体化的默认模块名带哈希，见 §8.3。
 
     | 形式 | 例子 | 含义 |
     |---|---|---|
@@ -900,12 +900,15 @@ let u4 <- mkTest;                               // 无模块参数的情况
 - 综合与具体化(带参数的新语法模块怎么生成独立的 Verilog module、怎么命名)见 §8
 
 - **默认时钟和复位隐式提供**。`CLK`、`RST_N` 不写在端口列表里, 实例化时可用 `clocked_by`、`reset_by` 指定。模块属性(如 `clock_prefix`)沿用 BSC 规则, 无需写 `synthesize`, 作用于每个具体化模块
-  - 当前版本保留默认时钟端口 `CLK`, 包括纯组合模块。无需默认复位时可用 `(* no_default_reset *)` 去掉 `RST_N`
+  - `(* no_default_reset *)` 去掉 `RST_N`。`(* no_default_clock *)` 去掉 `CLK` 引脚：模块仍有默认时钟，基本端口仍属于默认时钟域，也就是实例化它的模块所在的时钟域，只是没有引脚，实例化时不连 `CLK`。这与老语法不同，老语法的 `no_default_clock` 是真的没有默认时钟。时钟参数和挂在它们上面的状态不受影响
+  - 没有 `CLK` 引脚的模块内，不能有需要默认时钟的东西：默认时钟域中的寄存器（含 `output reg`）、调用系统任务（如 `$display`）的规则、带 `CLK` 引脚的子模块。有则报 G0149 并逐一列出。没有引脚的子模块可以使用
+  - 两个属性常一起用于纯组合模块。只写 `no_default_clock` 时，`RST_N` 仍保留
+  - 有 `no_default_reset` 时，`output reg` 和模块体内的 `reg` 不能写初值：初值由默认复位赋予，写了就在声明处报 P0225。不写初值的寄存器不复位
 
   ```bsv
-  (* no_default_reset *)
+  (* no_default_clock, no_default_reset *)
   module mkPass (input a output y);
-      assign y = a;  // 保留 CLK，无 RST_N
+      assign y = a;  // module mkPass(a, y)：没有 CLK 和 RST_N
   endmodule
   ```
 
@@ -996,7 +999,7 @@ let u <- mkPass;          // mkPass 中 assign y = a;
 
 ### 8.1 综合根与实参
 
-- 新语法顶层用 `bsc -g` 指定，只能带 `Clock`、`Reset` 参数。这些参数成为顶层的时钟和复位端口，命名与作为子模块时相同，如 `CLK_c2`、`RST_N_r2`。标注 `(* synthesize *)` 时忽略该属性并告警，提示用 `-g` 指定顶层。老语法独立综合模块保留原有入口和调用协议。带其他参数的模块先用模块别名固定实参，再用 `-g` 选择别名。
+- 新语法顶层用 `bsc -g` 指定，只能带 `Clock`、`Reset` 参数。这些参数成为顶层的时钟和复位端口，命名与作为子模块时相同，如 `c2`、`r2`。标注 `(* synthesize *)` 时忽略该属性并告警，提示用 `-g` 指定顶层。老语法独立综合模块保留原有入口和调用协议。带其他参数的模块先用模块别名固定实参，再用 `-g` 选择别名。
 - **模块别名为一组实参指定固定的模块名。** 别名只能写在包顶层。右侧与[实例化](#61-实例化)写法相同，目标可用包名限定。目标有类型参数时须在 `#(...)` 中写出全部类型实参，因为别名没有连线可供推断。
 
   ```bsv
@@ -1214,7 +1217,7 @@ bsc -verilog -u -p +:sub -g mkTop Top.bsv &&
 | Bluetcl `expandPorts` | 展开后的位段按 `pack` 的位序对应，如 `Vector` 的第 0 个元素在低位。上游把它放在高位 | 依赖原输出的脚本须核对 |
 | Bluetcl 查询 | `type full` 对新语法接口列出端口成员；`module ports` 等只列实际引脚 | 老语法接口的结果不变 |
 | 类型错误的报告 | 约束合并改为一次合并一组重复约束，大模块的前端约快 1.4–2 倍。缺少约束的错误中，错误码、位置和条数不变；列出的约束集合等价，但先后、编译器生成的类型变量名（`a__`、`b__`）和可交换参数的写法（如 `TAdd#(2, n)` 与 `TAdd#(n, 2)`）可能与上游不同 | 照报错补上 `provisos` 的做法不变；逐字比较报错文本的脚本须更新期望 |
-| 诊断 | 新增 G0129–G0141、G0143、G0145–G0148、P0225–P0228、T0159–T0163，含义见[诊断码](#112-诊断码)。`Flipped` 用于非组合接口时沿用上游的约束错误 T0031 | 无须处理。按码降级或屏蔽时按[诊断码](#112-诊断码)选择 |
+| 诊断 | 新增 G0129–G0141、G0143、G0145–G0149、P0225–P0228、T0159–T0163，含义见[诊断码](#112-诊断码)。`Flipped` 用于非组合接口时沿用上游的约束错误 T0031 | 无须处理。按码降级或屏蔽时按[诊断码](#112-诊断码)选择 |
 
 ### 11.1 升级步骤
 
@@ -1230,7 +1233,7 @@ bsc -verilog -u -p +:sub -g mkTop Top.bsv &&
 
 | 码 | 含义 |
 |---|---|
-| P0225 | 端口和模块的声明错误：端口列表写法、参数写在模块名之后、`inout`、带端口的模块不在包顶层、模块体外的 `reg`、端口重复声明或被遮蔽 |
+| P0225 | 端口和模块的声明错误：端口列表写法、参数写在模块名之后、`inout`、带端口的模块不在包顶层、模块体外的 `reg`、端口重复声明或被遮蔽，`no_default_reset` 的模块中给 `output reg` 或 `reg` 写了初值 |
 | P0226 | 端口驱动的写法错误：用 `=` 或 `<=` 写端口、`assign` 写在模块体外或指向变量、驱动本模块 `input`、端口用 `<-` 绑定、`<>` 写在模块体外、`output reg` 用 `<>` 连接 |
 | P0227 | 条件端口的声明错误（§4.5）：条件引用端口或值参数、条件含不支持的运算、同名端口方向或写法不一致、在条件不符处使用 |
 | P0228 | 模块别名的声明错误（§8.1） |
@@ -1262,6 +1265,7 @@ bsc -verilog -u -p +:sub -g mkTop Top.bsv &&
 | G0146 | `setModuleName` 用法错误 |
 | G0147（W） | `setModuleName` 不在具体化中，被忽略 |
 | G0148 | 同一个具体化用到了不同的类型类实例来源 |
+| G0149 | 加了 `no_default_clock`、没有 `CLK` 引脚的模块里，有需要默认时钟的寄存器、规则或子模块 |
 
 ## 12. 待定
 

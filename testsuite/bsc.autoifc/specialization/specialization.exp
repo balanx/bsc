@@ -110,8 +110,8 @@ if {$vtest} {
     set chosen3 [spec_name {SpecClocks::mkChosen|k=3}]
     set chosen9 [spec_name {SpecClocks::mkChosen|k=9}]
     find_regexp $clocked.v {^// key: SpecClocks::mkClocked\|n=5$}
-    find_regexp mkDomains.v "$clocked v\\(\\.CLK_c2\\(CLK_c3\\)"
-    find_regexp mkDomains.v {\.RST_N_r2\(RST_N_r3\)}
+    find_regexp mkDomains.v "$clocked v\\(\\.c2\\(CLK_c3\\)"
+    find_regexp mkDomains.v {\.r2\(RST_N_r3\)}
     find_regexp mkDomains.vlist "^$chosen3\\.v\$"
     find_regexp mkDomains.vlist "^$chosen9\\.v\$"
     find_regexp $chosen3.v {^// key: SpecClocks::mkChosen\|k=3$}
@@ -220,8 +220,8 @@ if {$vtest} {
 compile_verilog_pass_no_warning SpecRootClock.bsv mkRootDirect
 if {$vtest} {
     find_regexp mkRootDirect.v {^// key: SpecRootClock::mkRootDirect$}
-    find_regexp mkRootDirect.v {^  input  CLK_c2;$}
-    find_regexp mkRootDirect.v {^  input  RST_N_r2;$}
+    find_regexp mkRootDirect.v {^  input  c2;$}
+    find_regexp mkRootDirect.v {^  input  r2;$}
 }
 erase SpecRootClock.bo
 compile_verilog_fail_error SpecRootClock.bsv G0137 1 mkRootValue

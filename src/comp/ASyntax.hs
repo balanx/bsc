@@ -205,7 +205,13 @@ getAPackageInputs apkg =
         inputs_length = length (apkg_inputs apkg)
         arginfos_length = length arginfos
 
-        args_with_info = zip inputs arginfos
+        -- An input clock without ports in the module's own VModInfo (the
+        -- default clock of a native module with no_default_clock) is an
+        -- argument of the module but not one of its Verilog inputs.
+        clocks = input_clocks (wClk (apkg_external_wires apkg))
+        pinned (_, ClockArg i) = lookup i clocks /= Just Nothing
+        pinned _ = True
+        args_with_info = filter pinned (zip inputs arginfos)
     in
         if (inputs_length /= arginfos_length)
         then internalError ("getAPackageInputs: " ++

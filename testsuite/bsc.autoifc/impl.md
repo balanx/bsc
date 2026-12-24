@@ -177,7 +177,9 @@ end
 
 #### 1.7.1 哪些实例会独立生成
 
-[`IConv`](../../src/comp/IConv.hs) 给每个原生模块生成两个 `IDef`。原名绑定 `PrimNativeInstance`，`$body_模块名` 保存私有本体。这样经高阶调用、简化和跨包读回后仍能识别实例化入口。用 `-g` 选原生根时要求没有类型形参，值形参只能是 `Clock`、`Reset`。它们与子模块一样作为请求的 `nrWires` 传入，生成 `CLK_c2`、`RST_N_r2` 等端口。老语法独立综合模块也可作为根。它可以实例化原生模块，但这样就只能作为综合根：[`SpecPlan.forParent`](../../src/comp/SpecPlan.hs) 记下这个根，写包时给它加属性 `PPNativeChildren`。它被另一个模块实例化时，`recordModule` 报 G0145。
+[`IConv`](../../src/comp/IConv.hs) 给每个原生模块生成两个 `IDef`。原名绑定 `PrimNativeInstance`，`$body_模块名` 保存私有本体。这样经高阶调用、简化和跨包读回后仍能识别实例化入口。用 `-g` 选原生根时要求没有类型形参，值形参只能是 `Clock`、`Reset`。它们与子模块一样作为请求的 `nrWires` 传入，生成 `c2`、`r2` 等端口：展开原生模块时，[`IExpandUtils.nativeArgName`](../../src/comp/IExpandUtils.hs) 让时钟、复位参数以参数名为端口名，相当于老语法参数上的 `osc`、`reset` 属性；默认时钟和复位、门控端口仍按前缀规则。模板的属性中去掉了 `PPNativeModule`，`compileModule` 按 `SW.ports` 为原生模块补回这个标记，只传给展开器。老语法独立综合模块也可作为根。它可以实例化原生模块，但这样就只能作为综合根：[`SpecPlan.forParent`](../../src/comp/SpecPlan.hs) 记下这个根，写包时给它加属性 `PPNativeChildren`。它被另一个模块实例化时，`recordModule` 报 G0145。
+
+**没有引脚的默认时钟。** 原生模块加 `no_default_clock` 时，[`iExpandModuleDef`](../../src/comp/IExpand.hs) 不去掉默认时钟，而是用 [`makePinlessClk`](../../src/comp/IExpandUtils.hs) 建一个没有引脚的默认时钟：模块信息中这个时钟没有端口（`(default_clock, Nothing)`），父模块按 `ClockArg` 把自己的时钟传给它，但不连任何线；模块内部的振荡信号以时钟名 `default_clock` 命名。下游有三处配合：[`getAPackageInputs`](../../src/comp/ASyntax.hs) 不把它算作 Verilog 输入，所以没有 `CLK` 端口；`make_vclockinfo` 的 `adjustInhigh` 跳过没有端口的时钟；Bluesim 展平层次时，[`SimExpand.pinlessClockWires`](../../src/comp/SimExpand.hs) 按时钟名找到子模块的这个时钟，把它并入父模块的时钟域；这样的模块作 Bluesim 顶层时，`simExpand` 照常为这个时钟生成时钟沿，否则仿真等不到时钟沿而卡住。模块里若有东西需要振荡信号，[`checkPinlessClock`](../../src/comp/bsc.hs) 报 G0149：在默认时钟域、模块信息中带时钟引脚的实例，以及调用系统任务的规则。老语法的 `no_default_clock` 是真的没有默认时钟；原生模块的输入端口是始终使能的动作方法，没有时钟就永远不会执行，所以这里只去掉引脚。真正没有时钟的做法见报告的[可选改进](report.md#21-可选改进记录确认需要时再做)。
 
 **模块别名。** `pNativeAlias` 把 `module A = T#(...)(...);` 解析为无参的原生模块 `A`，并用属性 `PPNativeAlias` 记录目标 `T`。
 
@@ -349,7 +351,7 @@ v0.1 的端口树重构之后，又复查了一遍新语法的代码。下表记
 
 新模块的根接口由编译器构造。手写根方法、返回接口值或手写端口的实现时，按声明位置诊断。
 
-**内部名。** 输入端口由旁路线 `x_w` 实现，`output reg` 由寄存器 `cnt_reg` 实现。[`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 给这两个实例名加 Id 属性 `IdPPortStorage`，记下端口名。展开时实例名由 [`IStateLoc`](../../src/comp/IStateLoc.hs) 重新生成，属性留在实例路径的 `isl_inst_id` 上，`stateLocPortStorage` 从中取回端口名。两处起名都把对这些实例的读取写成端口名：展开期为位选择起的名字（[`inferName`](../../src/comp/IExpandUtils.hs)，`__h` 编号），以及 [`AConv`](../../src/comp/AConv.hs) 经 [`SignalNaming`](../../src/comp/SignalNaming.hs) 为表达式起的名字（`___d` 编号）。只改起名，实例名和寄存器的 `$EN`、`$D_IN` 不变。属性随原生模块本体写入 `.bo`，随实例写入 `.ba`。
+**内部名。** 输入端口由旁路线 `x_w` 实现，`output reg` 由寄存器 `cnt_reg` 实现。[`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 给这两个实例名加 Id 属性 `IdPPortStorage`，记下端口名。展开时实例名由 [`IStateLoc`](../../src/comp/IStateLoc.hs) 重新生成，属性留在实例路径的 `isl_inst_id` 上，`stateLocPortStorage` 从中取回端口名。两处起名都把对这些实例的读取写成端口名：展开期为位选择起的名字（[`inferName`](../../src/comp/IExpandUtils.hs)，`__h` 编号），以及 [`AConv`](../../src/comp/AConv.hs) 经 [`SignalNaming`](../../src/comp/SignalNaming.hs) 为表达式起的名字（`___d` 编号）。只改起名，实例名不变。写 Verilog 时，[`AVerilog.bindOutputRegs`](../../src/comp/AVerilog.hs) 把已与端口合并的寄存器实例改用端口名，写入值和写使能因此是 `cnt$D_IN`、`cnt$EN`，与模块内声明的寄存器相同；端口名在模块内已被占用，不会有别的名字以 `cnt$` 开头。`.ba` 和 Bluesim 中的实例名仍是 `cnt_reg`。属性随原生模块本体写入 `.bo`，随实例写入 `.ba`。
 
 ### 2.3 实例端口
 
@@ -501,6 +503,7 @@ v0.1 的端口树重构之后，又复查了一遍新语法的代码。下表记
 | G0146 | `setModuleName` 用法错误：名字已确定（调用过 `genModuleName` 或已执行过一次），值不是展开期常量 `String`，不是普通 Verilog 标识符，或是 Verilog 关键字 |
 | G0147 | `setModuleName` 所在的模块不是具体化：无参数模块、综合根、模块别名、内联模块或老语法模块。老语法模块在解析时告警，其余在展开时告警 |
 | G0148 | 同一 key 在本次设计中选到了不同的类型类实例来源，见[类型类实例来源](#53-具体化身份与命名) |
+| G0149 | 加了 `no_default_clock` 的原生模块，默认时钟没有引脚，但有东西需要它：在默认时钟域、模块信息中带时钟引脚的实例（寄存器含 `output reg` 的存储、带 `CLK` 的子模块），或调用系统任务的规则。[`checkPinlessClock`](../../src/comp/bsc.hs) 在两种后端分开之前检查，Bluesim 与 Verilog 的结论一致 |
 
 ### 5.3 具体化身份与命名
 
@@ -643,7 +646,7 @@ def suffix(key):
 
 **起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
 
-**规模**：`src/` 下 75 个文件，新增 19 个（3,099 行），修改 56 个（增 3,405 行，删 701 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 77 个文件，新增 19 个（3,099 行），修改 58 个（增 3,571 行，删 720 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
@@ -673,8 +676,8 @@ def suffix(key):
 
 | 阶段 | 文件（增/删） | 修改 |
 |---|---|---|
-| 解析 | [`CVParser.lhs`](../../src/comp/Parser/BSV/CVParser.lhs)（+636/−64） | 原生模块头、端口声明和类型简写、两组参数、`assign`、`<>`、`reg`、条件端口、模块别名、组合接口定义、`#(...)` 类型实参，新语法的识别 |
-|  | [`CVParserCommon.lhs`](../../src/comp/Parser/BSV/CVParserCommon.lhs)（+53/−7） | 解析状态中的端口表、`PendingBody`、`PortHeader`、`ParsedPackage`，语句 `ISAssign` |
+| 解析 | [`CVParser.lhs`](../../src/comp/Parser/BSV/CVParser.lhs)（+652/−66） | 原生模块头、端口声明和类型简写、两组参数、`assign`、`<>`、`reg`、条件端口、模块别名、组合接口定义、`#(...)` 类型实参，新语法的识别 |
+|  | [`CVParserCommon.lhs`](../../src/comp/Parser/BSV/CVParserCommon.lhs)（+55/−7） | 解析状态中的端口表、`PendingBody`、`PortHeader`、`ParsedPackage`，语句 `ISAssign` |
 |  | [`CVParserImperative.lhs`](../../src/comp/Parser/BSV/CVParserImperative.lhs)（+28/−16）、[`CVParserAssertion.lhs`](../../src/comp/Parser/BSV/CVParserAssertion.lhs)（+7/−2）、[`CVParserUtil.lhs`](../../src/comp/Parser/BSV/CVParserUtil.lhs)（+1） | `assign` 留在不能驱动端口的位置时报 P0226，内部名不参与未赋值检查，`ISAssign` 和 `ISRule` 新字段的处理 |
 |  | [`ParseOp.hs`](../../src/comp/ParseOp.hs)（+38/−16） | 读入导入声明后再解析运算符表达式，在这里首次核对显式类型实参 |
 |  | [`Parser/BSV.hs`](../../src/comp/Parser/BSV.hs)（+1/−1）、[`Lex.hs`](../../src/comp/Lex.hs)（+2/−2） | 导出 `bsvParseSource`；词法项派生 `Show` |
@@ -685,18 +688,19 @@ def suffix(key):
 |  | [`TypeCheck.hs`](../../src/comp/TypeCheck.hs)（+119/−18）、[`TIMonad.hs`](../../src/comp/TIMonad.hs)（+81/−8） | 原生模块按引用关系一遍补约束（`inferNatives`）；记录实例与类型形参的对应，推不出时报 T0163 |
 |  | [`ContextErrors.hs`](../../src/comp/ContextErrors.hs)（+28/−4） | `Flipped` 用于非组合接口时只报一条 T0031；原生模块的约束补到模块类型上 |
 |  | [`GenSign.hs`](../../src/comp/GenSign.hs)（+5/−3） | 只有 `deriving(Bits)` 的结构体在签名中带 `Bits`，表示按声明顺序打包 |
-|  | [`Id.hs`](../../src/comp/Id.hs)（+13）、[`Error.hs`](../../src/comp/Error.hs)（+112/−1） | Id 属性 `IdPPortStorage`；新诊断的消息 |
-| 展开 | [`IExpand.hs`](../../src/comp/IExpand.hs)（+519/−127） | 端口原语的展开、原生实例化和具体化请求，读取枚举的构造器序号（`evalConNo`） |
-|  | [`IExpandUtils.hs`](../../src/comp/IExpandUtils.hs)（+171/−30） | `NativeRequest`、`NativeService`，展开状态中的端口表 |
+|  | [`Id.hs`](../../src/comp/Id.hs)（+13）、[`Error.hs`](../../src/comp/Error.hs)（+119/−1） | Id 属性 `IdPPortStorage`；新诊断的消息 |
+| 展开 | [`IExpand.hs`](../../src/comp/IExpand.hs)（+526/−128） | 端口原语的展开、原生实例化和具体化请求，读取枚举的构造器序号（`evalConNo`）；`no_default_clock` 的原生模块建立没有引脚的默认时钟 |
+|  | [`IExpandUtils.hs`](../../src/comp/IExpandUtils.hs)（+203/−32） | `NativeRequest`、`NativeService`，展开状态中的端口表，时钟和复位参数的端口名（`nativeArgName`），没有引脚的默认时钟（`makePinlessClk`） |
 |  | [`IConv.hs`](../../src/comp/IConv.hs)（+44/−4） | 原生模块的公开入口和私有模块体，模块别名 |
 |  | [`IStateLoc.hs`](../../src/comp/IStateLoc.hs)（+8）、[`Prim.hs`](../../src/comp/Prim.hs)（+78） | 实现端口的实例对应的端口名；端口原语 `PrimPort*` |
 |  | [`ISyntax.hs`](../../src/comp/ISyntax.hs)（+2/−1）、[`ISimplify.hs`](../../src/comp/ISimplify.hs)（+2/−2）、[`FixupDefs.hs`](../../src/comp/FixupDefs.hs)（+1/−1） | 注释包内不保存自身的哈希；化简时保留 `IPackage` 的其余字段；导出 `fixUp` |
-| 后端 | [`AVerilog.hs`](../../src/comp/AVerilog.hs)（+58/−25） | `output reg` 端口、端口注释、原生端口的分组；`bit_blast` 的修复来自补丁 4，这里只加 `output reg` 的分支 |
-|  | [`InlineReg.hs`](../../src/comp/InlineReg.hs)（+35/−33）、[`BackendNamingConventions.hs`](../../src/comp/BackendNamingConventions.hs)（+13/−2）、[`Verilog.hs`](../../src/comp/Verilog.hs)（+7） | `output reg` 直接作为端口更新，实例名保留给 `EN`、`D_IN`；`VAOutputReg` |
+| 后端 | [`AVerilog.hs`](../../src/comp/AVerilog.hs)（+80/−29） | `output reg` 端口（寄存器实例在 Verilog 中改用端口名，写入信号为 `o$D_IN`、`o$EN`）、端口注释、原生端口的分组；`bit_blast` 的修复来自补丁 4，这里只加 `output reg` 的分支 |
+|  | [`InlineReg.hs`](../../src/comp/InlineReg.hs)（+35/−33）、[`BackendNamingConventions.hs`](../../src/comp/BackendNamingConventions.hs)（+13/−2）、[`Verilog.hs`](../../src/comp/Verilog.hs)（+7） | `output reg` 直接作为端口更新；`VAOutputReg` |
 |  | [`AConv.hs`](../../src/comp/AConv.hs)（+5/−4）、[`SignalNaming.hs`](../../src/comp/SignalNaming.hs)（+5） | 读端口生成的信号以端口名命名 |
 |  | [`APaths.hs`](../../src/comp/APaths.hs)（+26/−10）、[`GraphWrapper.hs`](../../src/comp/GraphWrapper.hs)（+21/−1） | 组合环报 G0032 时按端口路径和驱动来源说明；求紧急度和输入到输出的路径时只搜索能到达目标的节点（`findReachablesTo`），结果不变，长组合链上不再随链长二次增长，见[报告的编译性能](report.md#23-编译性能) |
+|  | [`ASyntax.hs`](../../src/comp/ASyntax.hs)（+7/−1）、[`SimExpand.hs`](../../src/comp/SimExpand.hs)（+19/−2） | 没有引脚的默认时钟：`getAPackageInputs` 不把它算作 Verilog 输入；Bluesim 展平层次时按时钟名找到实例的这个时钟（`pinlessClockWires`），作顶层时照常为它生成时钟。[`IExpandUtils.hs`](../../src/comp/IExpandUtils.hs) 的 `adjustInhigh` 跳过它 |
 |  | [`AVeriQuirks.hs`](../../src/comp/AVeriQuirks.hs)（+10/−1）、[`ASyntaxUtil.hs`](../../src/comp/ASyntaxUtil.hs)（+13/−21） | `aVeriQuirksStable` 按名字拼写给定义排序后再编号临时信号；`tsortADefsBy` |
-| 文件与主流程 | [`bsc.hs`](../../src/comp/bsc.hs)（+219/−67） | 原生根的选择和串行生成，调用一遍补约束，写 `.bo` 和清单 |
+| 文件与主流程 | [`bsc.hs`](../../src/comp/bsc.hs)（+273/−74） | 原生根的选择和串行生成，调用一遍补约束，写 `.bo` 和清单；没有引脚的默认时钟的检查（`checkPinlessClock`，G0149） |
 |  | [`GenWrap.hs`](../../src/comp/GenWrap.hs)（+75/−41） | 保留原生模块模板，等具体类型确定后再处理；老语法综合根转发原生实例的根接口时暴露其端口（`ExposeFn`）；包装与原生综合根共用引脚重名检查 |
 |  | [`Depend.hs`](../../src/comp/Depend.hs)（+19/−16） | 解析结果 `ParsedPackage`，按 `-remove-dollar` 求输出文件名 |
 |  | [`GenBin.hs`](../../src/comp/GenBin.hs)（+11/−10）、[`BinData.hs`](../../src/comp/BinData.hs)（+29） | `encodeBinFile` 取代 `genBinFile`，记录结构体的 `deriving(Bits)`，格式号 `bsc-bo-20261220-2`；新属性和 `Definition` 的编码 |

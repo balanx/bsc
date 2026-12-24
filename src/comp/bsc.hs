@@ -15,9 +15,9 @@ import System.Directory(getDirectoryContents, doesFileExist, getCurrentDirectory
 import System.Time(getClockTime, ClockTime(TOD)) -- XXX: from old-time package
 import Data.Char(isSpace, toLower, ord)
 import Data.List(intersect, nub, partition, intersperse, sort,
-            isPrefixOf, isSuffixOf, unzip5, intercalate, foldl')
+            isPrefixOf, isSuffixOf, unzip5, intercalate, foldl', stripPrefix)
 import Data.Time.Clock.POSIX(getPOSIXTime)
-import Data.Maybe(isJust, isNothing)
+import Data.Maybe(isJust, isNothing, fromMaybe)
 import Numeric(showOct)
 
 import Control.Monad(when, unless, filterM, liftM, foldM)
@@ -69,16 +69,18 @@ import FlagsDecode(
         exitWithUsage,
         exitWithHelp,
         exitWithHelpHidden)
-import Error(internalError, ErrMsg(..),
+import Error(internalError, ErrMsg(..), EMsg,
              ErrorHandle, initErrorHandle, setErrorHandleFlags,
              bsError, bsWarning, bsMessage,
              exitFail, exitOK, exitFailWith)
 import Position(noPosition, cmdPosition, prPosition)
+import FStringCompat(getFString)
 import CVPrint
 import Id
 import Backend
 import Pragma
-import VModInfo(VPathInfo, VPort, VModInfo(vFields), vf_name)
+import VModInfo(VPathInfo, VPort, VModInfo(vFields, vClk), vf_name,
+                VArgInfo(ClockArg), VWireInfo(..), VClockInfo(input_clocks))
 import Deriving(derive)
 import SymTab
 import NativePorts (checkNativeIfcNames, checkNativeAliases)
@@ -116,9 +118,12 @@ import ITransform(iTransform)
 import IInline(iInline)
 import IInlineFmt(iInlineFmt)
 import Params(iParams)
-import ASyntax(APackage(..), ASPackage(..),
+import ASyntax(APackage(..), ASPackage(..), AAbstractInput(..), AVInst(..),
+               AClock(..), AExpr(..), ARule(..), AAction(..),
                ppeAPackage,
-               getAPackageFieldInfos)
+               getAPackageFieldInfos, getInstArgs)
+import BackendNamingConventions(isRegInst)
+import Wires(WireProps(..))
 import ASyntaxUtil(getForeignCallNames)
 import ACheck(aMCheck, aSMCheck, aSignalCheck, aSMethCheck)
 import AConv(aConv)
@@ -829,7 +834,10 @@ compileModule
 
     -- "run" it
     start flags DFexpanded
-    imod0 <- iExpandWith service (SW.ports wi0) errh flags symt alldefs atf_cache fwrapper pps def
+    -- The templates drop PPNativeModule; mark a native module again for the
+    -- port names of its clock and reset parameters (IExpandUtils.nativeArgName).
+    let expandPps = [PPNativeModule [] [] | isJust (SW.ports wi0)] ++ pps
+    imod0 <- iExpandWith service (SW.ports wi0) errh flags symt alldefs atf_cache fwrapper expandPps def
     iMCheck flags symt imod0 "expanded"
     t <- dump errh flags t DFexpanded dumpnames imod0
     when (showIESyntax flags) (putStrLnF (show imod0))
@@ -1071,6 +1079,8 @@ finishModule plan errh wi fwrapper flags dumpnames prefix srcName symt alldefs
 
     -- the amod doesn't change beyond this point
     let amod_final = amod_no_undet
+    let pinless = checkPinlessClock amod_final
+    unless (null pinless) $ bsError errh pinless
     identity <- SP.recordModule plan modstr amod_final
 
     -- save wireinfo
@@ -1132,6 +1142,43 @@ finishModule plan errh wi fwrapper flags dumpnames prefix srcName symt alldefs
     t <- dump errh flags t DFwrappergen dumpnames def
     return def
 
+
+-- A native module with no_default_clock has a default clock without a CLK
+-- pin (IExpandUtils.makePinlessClk). Nothing in it may need the oscillator:
+-- no instance with a pin for that clock (a register, including the one of
+-- an output reg, or a clocked submodule), and no system task in a rule on
+-- that clock. Checked before the backends split, so Bluesim agrees.
+checkPinlessClock :: APackage -> [EMsg]
+checkPinlessClock apkg
+  | null oscs || null uses = []
+  | otherwise = [(getPosition name, ENativeClockPin (getIdBaseString name) uses)]
+  where
+    name = apkg_name apkg
+    wires = apkg_external_wires apkg
+    oscs = [osc | (AAI_Clock osc _, ClockArg i) <- zip (apkg_inputs apkg) (wArgs wires),
+                  lookup i (input_clocks (wClk wires)) == Just Nothing]
+    pinless (AClock (ASPort _ o) _) = o `elem` oscs
+    pinless _ = False
+    domains = [Just d | (d, cs) <- apkg_clock_domains apkg, any pinless cs]
+    pinned avi c = case lookup c (input_clocks (vClk (avi_vmi avi))) of
+                     Just (Just _) -> True
+                     _ -> False
+    instances = [(describe avi, getPosition (avi_vname avi))
+                | avi <- apkg_state_instances apkg,
+                  or [pinned avi c | (ClockArg c, ASClock _ clk) <- getInstArgs avi, pinless clk]]
+    describe avi
+      | Just port <- getIdPortStorage (avi_vname avi) = "output reg " ++ quote (getFString port)
+      | isRegInst avi = "register " ++ quote (getIdBaseString (avi_vname avi))
+      | otherwise = "instance " ++ quote (getIdBaseString (avi_vname avi))
+    systemTask (AFCall {}) = True
+    systemTask (ATaskAction {}) = True
+    systemTask _ = False
+    tasks = [("rule " ++ quote (ruleName (arule_id r)) ++ ", which calls a system task",
+              getPosition (arule_id r))
+            | r <- apkg_rules apkg, wpClockDomain (arule_wprops r) `elem` domains,
+              any systemTask (arule_actions r)]
+    ruleName i = let s = getIdBaseString i in fromMaybe s (stripPrefix "RL_" s)
+    uses = instances ++ tasks
 
 writeABin :: Definition -> ErrorHandle -> [PProp] -> Flags -> DumpNames -> TimeInfo ->
              String -> String -> String -> CQType ->

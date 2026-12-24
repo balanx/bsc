@@ -683,6 +683,9 @@ iExpandModuleDef boundary (IDef i t e _) = do
                def_rst_id = setIdPosition mod_pos idDefaultReset
                has_clk = hasDefaultClk pps
                has_rst = hasDefaultRst pps
+               -- no_default_clock on a native module removes only the CLK
+               -- pin; its ports keep the clock of the instantiating module.
+               pinless = not has_clk && isJust boundary
                gated   = isGatedDefaultClk pps ||
                          -- continue to consult the trace flag
                          gateDefaultClock
@@ -690,9 +693,12 @@ iExpandModuleDef boundary (IDef i t e _) = do
                if has_clk
                then do (c, a, v) <- makeInputClk gated def_clk_id
                        return (c, [a], [v])
+               else if pinless
+               then do (c, a, v) <- makePinlessClk def_clk_id
+                       return (c, [a], [v])
                else return (missingDefaultClock, [], [])
            -- associate the default reset with the default clock
-           let reset_clock_family = if has_clk
+           let reset_clock_family = if has_clk || pinless
                                     then (Just def_clk_id)
                                     else Nothing
            (topRstn, resetargs, vrstargs) <-

@@ -1,1 +1,4 @@
 yices2-inst
+# The yices2 submodule is not registered in this repository. Its sources
+# are exported into this directory for the build.
+/yices2/

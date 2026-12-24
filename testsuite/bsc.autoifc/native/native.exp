@@ -25,11 +25,14 @@ foreach mode {inline-reg no-inline-reg} {
         find_regexp mkOutputReg.v {output reg seen;}
         find_regexp mkOutputReg.v {output reg \[7 : 0\] coded;}
         find_regexp mkOutputReg.v {q <= .*8'd0;}
-        find_regexp mkOutputReg.v {q <= .*q_reg\$D_IN;}
-        find_regexp mkOutputReg.v {assign previous_reg\$D_IN = q ;}
+        find_regexp mkOutputReg.v {q <= .*q\$D_IN;}
+        find_regexp mkOutputReg.v {assign previous\$D_IN = q ;}
         find_regexp mkOutputReg.v {assign tap = q ;}
-        find_regexp_fail mkOutputReg.v {assign (q|previous|seen|coded) = |\$Q_OUT|reg \[7 : 0\] q_reg;}
+        find_regexp_fail mkOutputReg.v {assign (q|previous|seen|coded) = |\$Q_OUT|reg \[7 : 0\] q_reg;|_reg\$}
         find_regexp mkOutputRegName.v {output reg \[7 : 0\] r;}
+        # The output register writes r$D_IN and r$EN; the declared r_reg keeps its name.
+        find_regexp mkOutputRegName.v {assign r\$D_IN = r \+ r_reg(\$Q_OUT)? ;}
+        find_regexp mkOutputRegName.v {assign r_reg\$D_IN = r_reg(\$Q_OUT)? \+ 8'd1 ;}
         if {$mode eq "no-inline-reg"} {
             find_regexp mkOutputRegName.v {\.Q_OUT\(r_reg\$Q_OUT\)}
         } else {
@@ -117,7 +120,7 @@ test_c_veri_bsv_multi_options_separately NativeRangeRun mkRangeRun {} {-u}
 compile_verilog_pass_no_warning NativeNames.bsv mkNames
 if {$vtest} {
     find_regexp mkNames.v {wire \[7 : 0\] IF_cnt_BIT_0_THEN_x_ELSE_1___d[0-9]+;}
-    find_regexp mkNames.v {assign cnt_reg\$EN = }
+    find_regexp mkNames.v {assign cnt\$EN = }
     find_regexp mkRangeReads.v {x_BIT_0_CONCAT_x_BITS_1_TO_0___d[0-9]+}
     foreach f {mkNames.v mkRangeReads.v mkRangeDynamic.v} {
         find_regexp_fail $f {_w_wget|cnt_reg_}
@@ -301,7 +304,7 @@ foreach variant {RETURNED CALLBACK RELAY LEGACY_CAPTURED MAP FOLD IF_READ GROUP 
 compile_verilog_pass_no_warning NativeReaderTypes.bsv mkReaderTypes {-g mkReaderCapture}
 if {$vtest} {
     find_regexp mkReaderTypes.v {assign y = x \+ 8'd1 ;}
-    find_regexp mkReaderTypes.v {assign prev_reg\$D_IN = \{ 8'd0, x \} ;}
+    find_regexp mkReaderTypes.v {assign prev\$D_IN = \{ 8'd0, x \} ;}
 }
 native_sim NativeReaderTB {mkReaderTypes mkReaderCapture}
 foreach variant {INFERRED CALLBACK RULE} {

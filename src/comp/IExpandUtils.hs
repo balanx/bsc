@@ -35,6 +35,7 @@ module IExpandUtils(
         addHeapCell, addHeapUnev, newClock, newReset,
         addHeapPred,
         addInputClock, addOutputClock, addInputReset, addOutputReset,
+        makePinlessClk,
         getClkGateUses, clearClkGateUses, setClkGateUses,
         assertNoClkGateUses, addClkGateUse, addInhighClkGate,
         addGateUsesToInhigh, addGateInhighAttributes,
@@ -72,6 +73,7 @@ import Control.Monad.State(StateT, runStateT, evalStateT, lift, liftIO,
 import Data.IORef
 import System.IO.Unsafe
 import Data.List
+import Control.Applicative((<|>))
 import Data.Maybe
 import Data.Char(isAlphaNum)
 import System.Time -- XXX: from old-time package
@@ -1612,10 +1614,18 @@ makePrefixArgId id_base m_rename def_id prefix =
           Nothing         -> name0
           Just rename_str -> mkId pos (mkFString rename_str)
 
+-- A clock or reset parameter of a native module names its own port (c2,
+-- not CLK_c2), as the osc and reset attributes do for a legacy argument.
+-- The default clock and reset, and gate ports, keep the prefix rule.
+nativeArgName :: [PProp] -> Id -> Id -> Maybe String
+nativeArgName pps def_id i
+  | i /= def_id && or [True | PPNativeModule {} <- pps] = Just (getIdBaseString i)
+  | otherwise = Nothing
+
 makeArgClockOscId :: [PProp] -> Id -> Id
 makeArgClockOscId pps clk_id =
     let prefix = findClockOscPrefix pps
-        m_rename = findArgClockOscName pps clk_id
+        m_rename = findArgClockOscName pps clk_id <|> nativeArgName pps idDefaultClock clk_id
     in  makePrefixArgId clk_id m_rename idDefaultClock prefix
 
 makeArgClockGateId :: [PProp] -> Id -> Id
@@ -1634,7 +1644,7 @@ makeArgClockIds pps gated id_clk = (id_osc, toMaybe gated id_gate)
 makeArgResetPortId :: String -> [PProp] -> Id -> Id
 makeArgResetPortId defRstName pps rst_id =
     let prefix = findResetPortPrefix defRstName pps
-        m_rename = findArgResetPortName pps rst_id
+        m_rename = findArgResetPortName pps rst_id <|> nativeArgName pps idDefaultReset rst_id
     in  makePrefixArgId rst_id m_rename idDefaultReset prefix
 
 makeArgPortId :: [PProp] -> Id -> Id
@@ -1722,6 +1732,24 @@ makeInputClk gated id_clk = do
   addInputClock clk (id_clk, Just (vp_osc, vp_gate))
 
   return (clk, abs_input, varginfo)
+
+-- The default clock of a native module with no_default_clock. Its ports
+-- still have a clock, the one that the instantiating module supplies, but
+-- the module has no CLK pin: the clock has no ports in the module's VModInfo,
+-- so the instantiating module connects nothing, and getAPackageInputs drops
+-- its abstract input from the Verilog inputs. The oscillator is named after
+-- the clock itself, so that Bluesim (SimExpand) can still find the clock of
+-- an instance without a port name. bsc's checkPinlessClock rejects anything
+-- that needs the oscillator.
+makePinlessClk :: Id -> G (HClock, IAbstractInput, VArgInfo)
+makePinlessClk id_clk = do
+  let id_osc = id_clk
+  same_family_as <- findFamilyMember id_clk
+  ancestor_edges <- findParentsAndChildren id_clk
+  clk <- newClock (makeClockWires (ICon id_osc (ICModPort itBit1)) iTrue)
+                  same_family_as ancestor_edges
+  addInputClock clk (id_clk, Nothing)
+  return (clk, IAI_Clock id_osc Nothing, ClockArg id_clk)
 
 makeOutputClk :: Bool -> Id -> Id -> HClock -> G VFieldInfo
 makeOutputClk gated id_clk port_id clk = do
@@ -1979,6 +2007,8 @@ make_vclockinfo inhighs in_cinfos out_cinfos domainToIdsMap cam =
         adjustInhigh ci@(clk, clkinf) =
             let adjClkinf (i, Just (vp_osc, Left _)) =
                     (i, Just (vp_osc, Left True))
+                -- a clock without pins (makePinlessClk), its gate is True
+                adjClkinf x@(_, Nothing) = x
                 adjClkinf x =
                     internalError ("adjustInhigh: unexpected clockinf: " ++
                                    ppReadable x)

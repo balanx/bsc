@@ -1,6 +1,7 @@
 {-# LANGUAGE CPP #-}
 module SimExpand ( simExpand, simExpandSched, simCheckPackage ) where
 
+import Control.Applicative ((<|>))
 import Data.Maybe (isNothing, isJust, catMaybes, mapMaybe, maybeToList)
 import Data.List (partition, union, nub, sort, sortBy, delete)
 import Control.Monad (when, guard, msum {-, mapM_ -})
@@ -93,7 +94,13 @@ simExpand errh flags topname fabis = do
     let pkg_map = M.fromList (map (\p -> (sp_name p,p)) simpkgs)
 
     -- record default clock and reset for top module
-    let def_clk = msum $ [ lookup idDefaultClock xs
+    -- (a native module with no_default_clock still has a default clock,
+    -- without a pin; its oscillator is named after the clock, as in
+    -- IExpandUtils.makePinlessClk, and the simulation drives it)
+    let top_wires = apkg_external_wires (abmi_apkg topModInfo)
+        pinless = lookup idDefaultClock (input_clocks (wClk top_wires)) == Just Nothing
+        def_clk = msum $ [ Just (getIdString idDefaultClock) | pinless ] ++
+                         [ lookup idDefaultClock xs
                          | (PPclock_osc xs) <- (abmi_pps topModInfo)
                          ] ++
                          [Just "CLK"]
@@ -1101,6 +1108,15 @@ combinePrimClocks domain_id_map parent_csi inst avinst mod =
 -- Functions to merge the individual fields of the CombSchedInfo for
 -- a submodule into its parent module's CombSchedInfo.
 
+-- The default clock of a native module with no_default_clock has no ports;
+-- inside the module its oscillator is named after the clock
+-- (IExpandUtils.makePinlessClk).
+pinlessClockWires :: AId -> VModInfo -> Maybe (VName, Maybe VName)
+pinlessClockWires i vmi =
+    case lookup i (input_clocks (vClk vmi)) of
+      Just Nothing -> Just (id_to_vName i, Nothing)
+      _ -> Nothing
+
 
 combineDomainInfoMap :: String -> AVInst ->
                         DomainIdMap -> DomainInfoMap -> DomainInfoMap ->
@@ -1150,7 +1166,8 @@ combineDomainInfoMap inst avinst
                 | (ClockArg child_clk_id, clk_expr) <- getInstArgs avinst,
                   -- this filters out clocks which aren't connected
                   (osc, mgate) <- maybeToList $
-                                      lookupInputClockWires child_clk_id vmi,
+                                      lookupInputClockWires child_clk_id vmi <|>
+                                      pinlessClockWires child_clk_id vmi,
                   let qual_child_aclk = qualifyChildAClock inst $
                                             mkInputAClock osc mgate,
                   let aclk = getClkFromAExpr clk_expr,

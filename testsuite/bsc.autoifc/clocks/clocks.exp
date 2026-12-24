@@ -31,6 +31,63 @@ if { $vtest == 1 } {
 # CLK cannot go away: Action methods without a clock are never ready
 compile_verilog_fail_error E21d.bsv G0066 2
 
+# A native module with no_default_clock has no CLK pin. Its ports keep the
+# clock of the module that instantiates it, which connects no CLK
+# (syntax.md 6.1).
+compile_verilog_pass_no_warning ClockNoPin.bsv mkNoPinTop {-g mkNoPinAdd -g mkNoPinChain -g mkNoPinMixed -g mkNoPinWidths -g mkNoPinReset}
+if { $vtest == 1 } {
+    find_regexp mkNoPinAdd.v {^module mkNoPinAdd\(a,$}
+    find_regexp_fail mkNoPinAdd.v {input  CLK;|input  RST_N;}
+    find_regexp mkNoPinTop.v {mkNoPinAdd u\(\.a\(u\$a\), \.b\(u\$b\), \.sum\(u\$sum\)\);}
+    find_regexp mkNoPinChain.v {^module mkNoPinChain\(x,$}
+    find_regexp_fail mkNoPinChain.v {input  CLK;|input  RST_N;}
+    find_regexp mkNoPinMixed.v {^module mkNoPinMixed\(c2,$}
+    find_regexp mkNoPinMixed.v {always@\(posedge c2\)}
+    find_regexp_fail mkNoPinMixed.v {input  CLK;|input  RST_N;}
+    foreach w {8 16} {
+        set f [spec_name "ClockNoPin::mkNoPinWidth|w=$w"]
+        find_regexp $f.v "^module $f\\(a,\$"
+        find_regexp_fail $f.v {input  CLK;|input  RST_N;}
+    }
+    find_regexp mkNoPinReset.v {^module mkNoPinReset\(RST_N,$}
+    find_regexp_fail mkNoPinReset.v {input  CLK;}
+}
+test_c_veri_bsv_multi_options_separately ClockNoPin mkNoPinRun {} {-u}
+# A Bluesim top without the pin still gets a clock and stops after -m cycles.
+compile_object_pass ClockNoPin.bsv mkNoPinConst
+link_objects_pass mkNoPinConst mkNoPinConst
+sim_output mkNoPinConst {-m 3}
+
+# Nothing in such a module may need the default clock; G0149 names it.
+foreach {top use} {
+    mkNoPinOutReg {output reg `cnt' at}
+    mkNoPinReg {register `r' at}
+    mkNoPinTask {rule `show', which calls a system task at}
+    mkNoPinChild {instance `u' at}
+} {
+    compile_verilog_fail_error ClockNoPinErr.bsv G0149 1 $top
+    if { $vtest == 1 } {
+        find_regexp ClockNoPinErr.bsv.bsc-vcomp-out $use
+    }
+}
+
+# With no_default_reset a register needs no initial value; an output reg or
+# reg with one is rejected at its declaration (syntax.md 6.1).
+compile_verilog_pass_no_warning ClockNoReset.bsv mkNoResetRegs
+if { $vtest == 1 } {
+    find_regexp mkNoResetRegs.v {^module mkNoResetRegs\(CLK,$}
+    find_regexp_fail mkNoResetRegs.v {input  RST_N;}
+}
+foreach {define message} {
+    OUT_INIT {Output reg `cnt' has an initial value}
+    BODY_INIT {Register `r' has an initial value}
+} {
+    compile_verilog_fail_error ClockNoReset.bsv P0225 1 mkNoResetRegs "-D $define"
+    if { $vtest == 1 } {
+        find_regexp ClockNoReset.bsv.bsc-vcomp-out $message
+    }
+}
+
 # A drive of an instance input from another clock domain: one G0007 at the
 # drive, named by the port, without the internal connection rule.
 compile_verilog_fail_error ClockDrive.bsv G0007 1 mkClockDrive
@@ -46,8 +103,8 @@ if { $vtest == 1 } {
     find_regexp mkCount.v {cnt <= `BSV_ASSIGNMENT_DELAY 8'd0;}
     find_regexp_fail mkCount.v {raw <= `BSV_ASSIGNMENT_DELAY 8'd}
     find_regexp mkTwo.v {always@\(posedge CLK\)}
-    find_regexp mkTwo.v {RST_N_r2 +I +1 unused}
-    find_regexp mkParent.v {\.RST_N\(RST_N_r2\)}
+    find_regexp mkTwo.v {// r2 +I +1 unused}
+    find_regexp mkParent.v {\.RST_N\(r2\)}
     find_regexp mkNoReset.v {\.RST_N\(!`BSV_RESET_VALUE\)}
     find_regexp mkAsync.v {always@\(posedge CLK or `BSV_RESET_EDGE RST_N\)}
     find_regexp mkAsync.v {assign y = r ;}
@@ -57,5 +114,5 @@ erase ClockOutputReg.bo
 compile_verilog_pass_no_warning ClockOutputReg.bsv mkCount {-reset-prefix RSTX -g mkParent}
 if { $vtest == 1 } {
     find_regexp mkCount.v {if \(RSTX == `BSV_RESET_VALUE\)}
-    find_regexp mkParent.v {\.RSTX\(RSTX_r2\)}
+    find_regexp mkParent.v {\.RSTX\(r2\)}
 }

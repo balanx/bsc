@@ -4753,7 +4753,17 @@ the ports created for the argument (clock port names, gates, etc.).
 >     t <- pNativePortType
 >     decls <- pPortNames PortReg t
 >     pSemi
+>     noReset <- nativeNoReset <$> getState
+>     when noReset $ mapM_ (resetNeeded "Register") [i | PortDecl _ _ i (Just _) <- decls]
 >     return (concatMap (registerDecl Nothing) decls)
+
+> -- An initial value makes the register a mkReg on the default reset of the
+> -- module, which no_default_reset removes (syntax.md 5.1).
+> resetNeeded :: String -> Id -> SV_Parser ()
+> resetNeeded what i =
+>     failWithErr (getPosition i, ENativePortDecl (what ++ " " ++ quote (getIdBaseString i) ++
+>         " has an initial value, so the default reset resets it, but the module has" ++
+>         " no_default_reset. Remove the initial value (it is then not reset), or the attribute."))
 
 > -- A failed speculative parse can add unrelated diagnostics to a later
 > -- error in a legacy module.  Dispatch using only the distinguishing tokens.
@@ -4877,9 +4887,13 @@ the ports created for the argument (clock port names, gates, etc.).
 >     pSemi
 >     let reserved = S.fromList [i | PortDecl _ _ i _ <- ports]
 >         basic = S.fromList [i | PortDecl k _ i _ <- ports, k `elem` [PortIn,PortOut,PortReg]]
->     updateState (\st -> st {modulePorts = reserved, basicPorts = basic, nativeModuleName = Just name})
+>         noReset = not (hasDefaultRst props)
+>     when noReset $ mapM_ (resetNeeded "Output reg") [i | PortDecl PortReg _ i (Just _) <- ports]
+>     updateState (\st -> st {modulePorts = reserved, basicPorts = basic, nativeModuleName = Just name,
+>                             nativeNoReset = noReset})
 >     stmts <- pImperativeStmts mflags >>= renameBranchPorts branches
->     updateState (\st -> st {modulePorts = S.empty, basicPorts = S.empty, nativeModuleName = Nothing})
+>     updateState (\st -> st {modulePorts = S.empty, basicPorts = S.empty, nativeModuleName = Nothing,
+>                             nativeNoReset = False})
 >     pEndClause SV_KW_endmodule (Just name)
 >     body <- prepareModule True (PendingBody name pos params mflags sprags ports conds aliases stmts)
 >     let polymorphic = nub [t | PortDecl k t _ _ <- ports, k /= PortGroup, not (S.null (varsOf t))]

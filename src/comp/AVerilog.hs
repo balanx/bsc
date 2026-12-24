@@ -34,7 +34,8 @@ import Verilog
 import VPrims(vPriEnc,vMux,vPriMux,verilogInstancePrefix)
 import AVerilogUtil
 import InlineReg
-import BackendNamingConventions(isRegInst, inlineReg, regOutputId, isInoutConnect)
+import BackendNamingConventions(isRegInst, inlineReg, regOutputId, isInoutConnect,
+                                mkDIN, mkEN)
 import ForeignFunctions(ForeignFuncMap, mkDPIDeclarations, getForeignFunctions)
 import qualified GraphWrapper as G
 
@@ -46,12 +47,16 @@ import qualified GraphWrapper as G
 -- ARenameIO and optimization. Use the same instance for every read and
 -- for InlineReg's reset, writes and initialization. Ordinary outputs may
 -- read the same register but remain wires.
+-- In the Verilog the register instance takes the name of its port, so its
+-- writes are o$D_IN and o$EN, like those of a register declared in the
+-- body, instead of using the name of the storage instance (o_reg). No other
+-- name can start with o$, because the port name is taken in the module.
 bindOutputRegs :: Flags -> [PProp] -> ASPackage -> (M.Map AId AId, ASPackage)
 bindOutputRegs flags pps pkg
   | S.null declared = (M.empty, pkg)
-  | otherwise = (targets, aSubst readSubst pkg {
+  | otherwise = (targets, rename (aSubst readSubst pkg {
         aspkg_values = [d | d <- aspkg_values pkg, adef_objid d `S.notMember` declared],
-        aspkg_state_outputs = [(M.findWithDefault i i renamed,t) | (i,t) <- aspkg_state_outputs pkg] })
+        aspkg_state_outputs = [(M.findWithDefault i i renamed,t) | (i,t) <- aspkg_state_outputs pkg] }))
   where
     declared = S.fromList [i | PPOutputRegs os <- pps, i <- os]
     defs = M.fromList [(i,e) | ADef i _ e _ <- aspkg_values pkg]
@@ -63,9 +68,22 @@ bindOutputRegs flags pps pkg
         _ -> internalError ("Missing register driver for output " ++ getIdString i)
     bindings = [(o,t,driver o) | (o,t) <- aspkg_outputs pkg,
                                   S.member o declared, isNotZeroSized t]
-    targets = M.fromList [(inst,o) | (o,_,(_,inst)) <- bindings]
+    targets = M.fromList [(o,o) | (o,_,_) <- bindings]
     renamed = M.fromList [(q,o) | (o,_,(q,_)) <- bindings]
     readSubst = M.fromList [(q,ASPort t o) | (o,t,(q,_)) <- bindings]
+    portOf = M.fromList [(inst,o) | (o,_,(_,inst)) <- bindings]
+    named avi = maybe avi (\o -> avi { avi_vname = o }) (M.lookup (avi_vname avi) portOf)
+    signals = M.fromList [(f avi, f (named avi)) | avi <- aspkg_state_instances pkg,
+                                                   M.member (avi_vname avi) portOf,
+                                                   f <- [mkDIN, mkEN]]
+    rename p =
+        let defs = [d { adef_objid = M.findWithDefault (adef_objid d) (adef_objid d) signals }
+                   | d <- aspkg_values p]
+            uses = M.fromList [(old, ASDef (adef_type d) new) | d <- aspkg_values p,
+                                                               let old = adef_objid d,
+                                                               Just new <- [M.lookup old signals]]
+        in aSubst uses p { aspkg_values = defs,
+                           aspkg_state_instances = map named (aspkg_state_instances p) }
 
 -- ==============================
 -- aVerilog

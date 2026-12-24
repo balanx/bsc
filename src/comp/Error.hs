@@ -603,6 +603,7 @@ data ErrMsg =
         | ENativePinClash !String
         | ENativeConnect !String
         | ENativeInfer !String
+        | ENativeClockPin !String [(String, Position)]
         | EPortConflict !String !Position
         | EPortUnassigned !String
         | WPortUnconnected !String
@@ -1465,6 +1466,12 @@ getErrorText (ENativeAliasDecl msg) = (Parse 228, empty, s2par msg)
 getErrorText (ENativePinClash msg) = (Type 161, empty, s2par msg)
 getErrorText (ENativeConnect msg) = (Type 162, empty, s2par msg)
 getErrorText (ENativeInfer msg) = (Type 163, empty, s2par msg)
+getErrorText (ENativeClockPin name uses) =
+    (Generate 149, empty,
+     s2par ("Module " ++ quote name ++ " has no_default_clock, so it has no CLK pin," ++
+            " but these need its default clock:") $+$
+     nest 2 (vcat [text (what ++ " at " ++ prPosition pos) | (what,pos) <- uses]) $+$
+     s2par ("Clock them with a clock parameter of the module, or remove the attribute."))
 getErrorText (EPortConflict part prev) =
     (Generate 129, empty, s2par ("Port " ++ quote part ++ " is driven more than once.") $+$
         text "Previous drive at" <+> text (prPosition prev))

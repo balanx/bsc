@@ -53,9 +53,9 @@ compile_verilog_pass_no_warning CompositeDomains.bsv mkDomainParent
 if {$vtest} {
     set box [spec_name {CompositeDomains::mkLaneBox|limit=4}]
     find_n_regexp mkDomainParent.vlist "^$box\\.v\$" 1
-    find_regexp mkDomainParent.v "$box a\\(\\.CLK_c2\\(CLK_c2\\)"
-    find_regexp mkDomainParent.v "$box b\\(\\.CLK_c2\\(CLK\\)"
-    find_regexp mkDomainParent.v {\.RST_N_r2\(RST_N\)}
+    find_regexp mkDomainParent.v "$box a\\(\\.c2\\(CLK_c2\\)"
+    find_regexp mkDomainParent.v "$box b\\(\\.c2\\(CLK\\)"
+    find_regexp mkDomainParent.v {\.r2\(RST_N\)}
     find_regexp $box.v {input +\[7 : 0\] up_1_x}
     find_regexp $box.v {output +\[7 : 0\] down_1_x}
     find_regexp_fail $box.v {(RDY_|EN_)(up|down)_}
