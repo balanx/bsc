@@ -309,6 +309,8 @@ import Ex::*;
 MkFooIfc u <- mkFoo;             // 可以使用接口类型 MkFooIfc
 ```
 
+- `package`、`endpackage` 可以省略，此时包名取文件名，与上游 BSV 相同。生成的接口、具体化 key 和 `.bo` 都用这个包名。例如 `Adder.bsv` 中不写 `package`、定义 `module #(numeric w) mkAdd (...)` 时，包名为 `Adder`，`mkAdd#(8)` 的 key 为 `Adder::mkAdd|w=8`；没有导出列表，生成的接口随全部定义导出。文件名须能作包名，宜以大写字母开头。省略 `package` 时也不能写 `endpackage`。
+
 ### 4.4 组合接口
 
 - 语法: 沿用`interface 名字#(参数); ... endinterface`, 字段只能写`input T 名字;`/`output T 名字;`/`interface 类型 名字;`, 不能写`output reg`; 一个声明可以用逗号写多个名字, 如`input Bool a, b`; 字段类型可以用 §4.1 的简写(省略为`Bool`、`#(n)`)

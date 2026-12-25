@@ -71,6 +71,7 @@ E 系列用手写接口检查 BSV 的既有行为。E12、E13、E18c、E22 见[�
 | 用例 | 已覆盖的检查 |
 |---|---|
 | [NativeLocal](native/NativeLocal.bsv)、[NativeExport](native/NativeExport.bsv)、[NativeLocalTB](native/NativeLocalTB.sv) | 简写、导出、无额外握手、保留 `r_reg`、复位与使能。穷举 65,536 对输入，对照分段读写、位循环、向量和结构体 |
+| [NativeNoPkg](native/NativeNoPkg.bsv)、[NativeNoPkgLib](native/NativeNoPkgLib.bsv) | 两个文件都不写 `package`：包名取文件名，`-u` 按包名找到 `NativeNoPkgLib.bsv`；生成的 `MkNoPkgAddIfc` 随全部定义导出，可用于接口标注；具体化的 key 为 `NativeNoPkgLib::mkNoPkgAdd\|w=8`，名字按 key 算出；编译无告警 |
 | [NativeLocalErrors](native/NativeLocalErrors.bsv)、[NativeMissing](native/NativeMissing.bsv) | 重名、非法遮蔽、手写根方法、运行时分支驱动（G0132）、隐式条件（G0133）。先读后驱动的 4 种写法编译通过。重复驱动（G0129）检查交集 `y[3:2]` 和前次位置，检查 `-unspecified-to 1` 下显式 `?` 与缺失位的区别。组合接口字段 `si.ready` 与基本端口 `si_ready` 扁平名相同报 T0161，带下标的 `ci[11].x`、两级下标 `cv[1][11].x` 和子接口 `o.a.b` 同样指出双方路径。参数写在模块名之后报 P0225 并给出正确写法；端口列表中写 `inout` 报 P0225，说明不支持双向端口 |
 | [NativeWire](native/NativeWire.bsv)、[NativeWireLib](native/NativeWireLib.bsv)、[NativeScopes](native/NativeScopes.bsv)、[NativeWireTB](native/NativeWireTB.sv) | 新旧父模块、跨包实例、别名、接口参数、普通字段更新、静态循环累加 2 和 5、动态选读。仿真 512 组 |
 | [NativeWireErrors](native/NativeWireErrors.bsv) | 端口调用、左值方向、重复驱动（G0129）、动态下标与运行时条件的区别、G0134 的开关 `-warn-unread-instance-output` 和 G0032 连线来源。规则和旧方法中先读后驱动合法；只在方法中读取的实例输出不报 G0134，读到的值未被使用的仍报。老语法模块中条件为运行时值的 `for`、`while` 驱动端口报 G0132，静态循环正常展开 |

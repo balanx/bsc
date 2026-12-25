@@ -11,6 +11,16 @@ if {$vtest} {
 native_sim NativeLocalTB {mkNativeAdd mkNativeCount mkNativeParts mkNativeOrder}
 compile_verilog_pass NativeExport.bsv
 
+# Neither file declares a package: each package is named after its file
+# (syntax.md 4.3). -u finds NativeNoPkgLib.bsv by that name, the generated
+# interface is exported with everything else, and the key carries the name.
+compile_verilog_pass_no_warning NativeNoPkg.bsv mkNoPkgTop
+if {$vtest} {
+    set add [spec_name {NativeNoPkgLib::mkNoPkgAdd|w=8}]
+    find_regexp $add.v {// key: NativeNoPkgLib::mkNoPkgAdd\|w=8}
+    find_regexp mkNoPkgTop.v "$add u\\("
+}
+
 # Output registers are always part of the port declaration. Only ordinary
 # internal registers follow the inlining option.
 foreach mode {inline-reg no-inline-reg} {
