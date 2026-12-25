@@ -479,6 +479,8 @@ data ErrMsg =
         | EUnsupportedPatAll1 String    -- ^ '1 not supported as pattern
         | EMixedLitInNonPatCase String  -- ^ ? not allowed in non-pattern case
         | EUnsupportedImport !String !String -- ^ package, identifier: only "foo::*" supported for imports
+        | EImportExportLineBreak
+        | EMultipleImportsExports
         | EMissingProvisoArgs !String   -- ^ missing proviso arguments for typeclass...
 
         | EAttribsTypedef   -- ^ attributes not allowed for typedef
@@ -1354,6 +1356,10 @@ getErrorText (EUnsupportedBitVector) =
 getErrorText (EUnsupportedImport pkg var) =
     (Parse 8, empty, fsep ([text "Importing", text (ishow (pkg ++ "::" ++ var))] ++
                            s2docs "not supported; use" ++ [text (ishow (pkg ++ "::*"))]))
+getErrorText EImportExportLineBreak =
+    (Parse 229, empty, s2par "An import or export statement must fit on one line.")
+getErrorText EMultipleImportsExports =
+    (Parse 230, empty, s2par "Only one import or export statement is allowed per line.")
 getErrorText (EMissingProvisoArgs tclass) =
     (Parse 9, empty, s2par ("Missing proviso arguments for typeclass " ++ ishow tclass))
 getErrorText (EAttribsTypedef) =

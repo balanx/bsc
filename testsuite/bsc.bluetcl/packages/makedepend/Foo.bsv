@@ -4,7 +4,7 @@
 `endif
 
 `ifdef SYNTAXERROR
-import Foo::*
+import Foo::* import Foo::*
 `endif
 
 `ifdef CIRCERROR

@@ -78,6 +78,8 @@ GenBin / SpecPlan 写出 .bo 和各综合根的 .vlist
 
 **生成接口的导出。** [`bsc.hs`](../../src/comp/bsc.hs) 从本包和依赖包的 `PPNativeModule` 建立模块到生成接口的映射。模块名带定义包限定，别名用 [`IConv`](../../src/comp/IConv.hs) 解析后的 `PPNativeAlias` 目标确定接口。[`genSign`](../../src/comp/GenSign.hs) 解析导出名、展开整包转出后，对每个导出的新语法模块或别名补入根接口及全部字段。接口有 `PIComposite` 时同时补入反向类型。显式导出的同一接口在映射中只保留一份。本包导出和多层转出都遵循[同一规则](syntax.md#43-生成的接口类型)。签名保留原定义包，未使用导入检查通过符号表的 `vi_pkg` 记录直接提供模块的门面包。
 
+**包的导入与导出。** [`pImportExportList`](../../src/comp/Parser/BSV/CVParser.lhs) 解析逗号分隔的列表和可选的 `;`。`pImportItem`、`pExportItem` 返回语法项和末尾符号的位置。用分号或最后一项的末尾位置与关键字的文件、行号比较。若语句跨行，在第一个离开该行的 token 处报 P0229。再检查同行后续 token，遇到第二个 `import` 或 `export` 就报 P0230。同行还有其他内容时仍须写分号。判断依据是预处理后的 token 位置，完整的语句可以在 `` `include `` 文件末尾省略分号。规则见 [syntax.md §4.3](syntax.md#43-生成的接口类型)。
+
 [`portField`](../../src/comp/NativePorts.hs) 生成 `CField`。输入用 `InputPort__#(T)`，输出和输出寄存器都用 `OutputPort__#(T)`。端口属性保留名称及常就绪、输入常使能等约定。组合接口保留声明类型。[Prelude 的定义](../../src/Libraries/Base1/Prelude.bs)包含打包数据的读或写操作及内部编号。普通数据读取的结果仍是 `T`。
 
 **Bluetcl 成员分类。** [`interfaceFieldToHTclObj`](../../src/comp/TypeAnalysisTclUtil.hs) 用 `nativeDirection` 识别两个端口构造器。`type full` 返回 `input`、`output`，成员信息包含数据类型 `T`、字段名和属性。`method` 和 `interface` 保留原有格式。老语法方法也能省略握手，不能靠 `EN`、`RDY` 判断类别。
@@ -314,7 +316,7 @@ end
 | 扩展 | 要改的地方 |
 |---|---|
 | 新的端口原语 | Prelude 中声明 `primitive primPortX`；[`Prim`](../../src/comp/Prim.hs) 中加 `PrimPortX`，并在名字表中登记。`.bo` 按构造器序号（`writePrimOp` 用 `fromEnum`）编码原语，新构造要加在末尾，否则已有编号会变；[`IExpand.handlePrim`](../../src/comp/IExpand.hs) 中加分派；生成调用的模块按上表选择 |
-| 新的诊断 | [`Error`](../../src/comp/Error.hs) 中加构造和 `getErrorText`，按含义选码：P0225–P0228 声明和写法，T0159–T0163 类型，G 码展开和生成；登记到 syntax.md 的[诊断码](syntax.md#112-诊断码)和本文的诊断表；在对应目录的 `.exp` 中加负例 |
+| 新的诊断 | [`Error`](../../src/comp/Error.hs) 中加构造和 `getErrorText`，按含义选码：P0225–P0230 声明和写法，T0159–T0163 类型，G 码展开和生成；登记到 syntax.md 的[诊断码](syntax.md#112-诊断码)和本文的诊断表；在对应目录的 `.exp` 中加负例 |
 | 新的选项 | [`Flags`](../../src/comp/Flags.hs) 加字段；[`FlagsDecode`](../../src/comp/FlagsDecode.hs) 加默认值、`externalFlags` 条目和 `showFlagsRaw`；更新 `testsuite/bsc.options` 中帮助和选项列表的 13 个期望输出 |
 | 新的值参数类别 | [`IExpandParams.inspectParam`](../../src/comp/IExpandParams.hs) 决定是否须为常量、如何检查；[`SpecKey`](../../src/comp/SpecKey.hs) 决定是否进入 key 及其编码；见上文修改注意事项中 `IExpandParams` 一行 |
 | 新的端口种类（如双向引脚） | 在 [`NativePorts.functions`](../../src/comp/NativePorts.hs) 中为每种操作写上新种类的函数名，`PortKind` 加构造器；新的端口值类型写进 `NativePorts.portTypes`，类型检查（`nativeDirection`）和展开器（`IExpandPorts.portReference`）都查这张表；调用处只需处理新种类在语义上的差别，如有无 sink 和 endpoint |
@@ -385,6 +387,7 @@ v0.1 的端口树重构之后，又复查了一遍新语法的代码。下表记
 | P0225、T0159 | 端口和模块的声明错误；端口和接口的类型错误。原有解析和类型错误仍可能先报出 |
 | P0226 | 端口驱动的写法错误，包括用 `=` 或 `<=` 写端口 |
 | P0227、P0228 | 条件端口、模块别名的声明错误 |
+| P0229、P0230 | [`pImportExportList`](../../src/comp/Parser/BSV/CVParser.lhs) 检查包的导入、导出跨行或同行多条 |
 | T0161 | 不同端口展开成同一个 Verilog 名（[`checkPinNames`](../../src/comp/PortLayout.hs)） |
 | T0162 | 端口连线（`<>`，含两个基本端口）和整组操作（`groupExpr`、`connectionExpr` 和 [`IExpandPorts`](../../src/comp/IExpandPorts.hs) 的方向检查） |
 | T0163 | 推不出实例的类型实参 |
@@ -683,7 +686,7 @@ def suffix(key):
 
 | 阶段 | 文件（增/删） | 修改 |
 |---|---|---|
-| 解析 | [`CVParser.lhs`](../../src/comp/Parser/BSV/CVParser.lhs)（+652/−66） | 原生模块头、端口声明和类型简写、两组参数、`assign`、`<>`、`reg`、条件端口、模块别名、组合接口定义、`#(...)` 类型实参，新语法的识别 |
+| 解析 | [`CVParser.lhs`](../../src/comp/Parser/BSV/CVParser.lhs)（+673/−70） | 原生模块头、端口声明和类型简写、两组参数、`assign`、`<>`、`reg`、条件端口、模块别名、组合接口定义、`#(...)` 类型实参，新语法的识别，`import`、`export` 行尾可省的 `;` |
 |  | [`CVParserCommon.lhs`](../../src/comp/Parser/BSV/CVParserCommon.lhs)（+55/−7） | 解析状态中的端口表、`PendingBody`、`PortHeader`、`ParsedPackage`，语句 `ISAssign` |
 |  | [`CVParserImperative.lhs`](../../src/comp/Parser/BSV/CVParserImperative.lhs)（+28/−16）、[`CVParserAssertion.lhs`](../../src/comp/Parser/BSV/CVParserAssertion.lhs)（+7/−2）、[`CVParserUtil.lhs`](../../src/comp/Parser/BSV/CVParserUtil.lhs)（+1） | `assign` 留在不能驱动端口的位置时报 P0226，内部名不参与未赋值检查，`ISAssign` 和 `ISRule` 新字段的处理 |
 |  | [`ParseOp.hs`](../../src/comp/ParseOp.hs)（+38/−16） | 读入导入声明后再解析运算符表达式，在这里首次核对显式类型实参 |
@@ -728,6 +731,7 @@ def suffix(key):
 | [`testsuite/bsc.bluetcl/packages/expandPorts/`](../bsc.bluetcl/packages/expandPorts/) | 13 个期望随 `expandPorts` 的位序更新：位段按 `pack` 的位序对应 |
 | `testsuite/bsc.options/` | 13 个期望：帮助和选项列表多了 3 个新选项 |
 | `testsuite/bsc.interra/preprocessorTestcases/define/` | 1 个期望：解析错误提示的候选 token 多了 `#` |
+| `testsuite/bsc.bluetcl/packages/makedepend/` | 1 个用例：`SYNTAXERROR` 原来靠 `import` 行缺 `;` 制造语法错误，现在行尾可省，改为同一行接着写第二条 `import`；`Foo.bsv` 和期望 `error1.bluetcl-out.expected` 随之更新 |
 | `bsc.typechecker/numeric`（3 个）、`bsc.interra/messages/EContextReduction`、`EContextReductionVar`、`bsc.interra/bugs/bugID263`、`bsc.bugs/bluespec_inc/b1720` | 7 个期望：约束合并改变后，类型错误中缺少的约束列出的先后、生成的类型变量名和可交换参数的写法不同；错误码、位置和条数不变 |
 | `testsuite/config/unix.exp`、`cleanonly.mk`、`.gitignore` | 计算具体化默认名的 `spec_name`；`make clean` 删除 `*.vlist`；忽略 `__pycache__` 和 `*.got.vh` |
 | [`util/bluetcl-scripts/`](../../util/bluetcl-scripts/) | `portUtil.tcl`（+191/−506）、`expandPorts.tcl`（+4/−6）：位序按 `pack`，默认展开模块自己的接口，保留自定义 `Bits` 的整体编码 |

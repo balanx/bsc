@@ -443,9 +443,9 @@ endinstance
 endpackage
 """)
         top(name, "let u <- mkSeed#(Word); assign y=x+u.y;",
-            f"import Seed::*; import Datum::*; import Impl{name}::*;")
+            f"import Seed::*, Datum::*, Impl{name}::*;")
     top("Both", "let a <- mkA; let b <- mkB; assign a.x=x; assign b.x=x; assign y=a.y+b.y;",
-        "import A::*; import B::*;")
+        "import A::*, B::*;")
     for mode in ["-verilog", "-sim"]:
         out = command(bsc.path, mode, "-u", "-vdir", "v", "-bdir", "bo", "-g", "mkBoth",
                       "Both.bsv", error="G0148")
@@ -588,7 +588,7 @@ endpackage
     # A Classic foreign function with ports becomes the same backend
     # call as a noinline function. Only plus1 has a generated definition.
     top("External", "let d = forkL(2, x); assign y = plus1(d[0]);",
-        "import Functions::*; import Fork::*;")
+        "import Functions::*, Fork::*;")
     bsc.build("External")
     assert (V / "mkExternal.vlist").read_text().splitlines() == ["mkExternal.v"]
     assert "Fork" in (V / "mkExternal.v").read_text()

@@ -5263,11 +5263,33 @@ PACKAGES
 >                 (failWithErr (pos, EForbiddenExport
 >                               (pvpString (stmtContext flags))))
 >        assertEmptyAttributes EAttribsExport atts
->        exports <- pCommaSep1 pExportItem
->        pSemi
+>        exports <- pImportExportList pos pExportItem
 >        return [ISExport pos exports]
 
-> pExportItem :: SV_Parser CExport
+Package imports and exports occupy one line each (syntax.md 4.3).
+Each item parser returns the position of its final token. If the statement
+wraps, point at the first token off the keyword's line. A semicolon is
+optional at the line end and cannot separate two imports or exports.
+
+> pImportExportList :: Position -> SV_Parser (a, Position) -> SV_Parser [a]
+> pImportExportList pos item =
+>     do input <- getInput
+>        items <- pCommaSep1 item
+>        semi <- option Nothing (Just <$> getPos <* pSemi)
+>        let end = fromMaybe (snd (last items)) semi
+>        unless (onLine end) $
+>            let first = listToMaybe (dropWhile here input)
+>            in failWithErr (maybe end start_position first, EImportExportLineBreak)
+>        rest <- takeWhile here <$> getInput
+>        case [p | SV_Token_Keyword {start_position=p, keyword=k} <- rest,
+>                  k == SV_KW_import || k == SV_KW_export] of
+>            p:_ -> failWithErr (p, EMultipleImportsExports)
+>            [] -> when (isNothing semi && not (null rest)) pzero
+>        return (map fst items)
+>   where onLine p = pos_file p == pos_file pos && pos_line p == pos_line pos
+>         here = onLine . start_position
+
+> pExportItem :: SV_Parser (CExport, Position)
 > pExportItem =
 >     -- This should probably check for all possibilities:
 >     --  (1) <pkg>::*
@@ -5279,26 +5301,27 @@ PACKAGES
 >     -- Because of the overlap in parsing, we use try the package first.
 >     (try pExportPackage) <|> pExportConstructor <|> pExportIdentifier
 
-> pExportConstructor :: SV_Parser CExport
+> pExportConstructor :: SV_Parser (CExport, Position)
 > pExportConstructor =
 >     do name <- pConstructor <?> "export item"
->        all <- option False
->               (pInParens (pSymbol SV_SYM_dot_dot >> return True))
->        return ((if all then CExpConAll else CExpCon) name)
+>        option (CExpCon name, getIdPosition name) $
+>            do close <- pInParens (pSymbol SV_SYM_dot_dot >> getPos)
+>               return (CExpConAll name, close)
 
-> pExportIdentifier :: SV_Parser CExport
+> pExportIdentifier :: SV_Parser (CExport, Position)
 > pExportIdentifier =
 >     do name <- pIdentifier <?> "export item"
->        return (CExpVar name)
+>        return (CExpVar name, getIdPosition name)
 
-> pExportPackage :: SV_Parser CExport
+> pExportPackage :: SV_Parser (CExport, Position)
 > pExportPackage =
 >     do pkgPos <- getPos
 >        pkg <- pWord <?> "package name"
 >        pSymbol SV_SYM_colon_colon
 >        -- XXX do something or error if a name is found instead of star?
+>        star <- getPos
 >        pSymbol SV_SYM_star
->        return (CExpPkg (mkId pkgPos (mkFString pkg)))
+>        return (CExpPkg (mkId pkgPos (mkFString pkg)), star)
 
 > pImperativeImportOrForeign :: Attributes -> ImperativeFlags
 >                               -> SV_Parser [ImperativeStatement]
@@ -5312,23 +5335,22 @@ PACKAGES
 > pImperativeImportAt :: Position -> Attributes -> ImperativeFlags
 >                     -> SV_Parser [ImperativeStatement]
 > pImperativeImportAt pos atts flags =
->     do names <- pCommaSep1 pImportItem
->        when (not (allowImport flags))
+>     do when (not (allowImport flags))
 >                 (failWithErr (pos, EForbiddenImport
 >                               (pvpString (stmtContext flags))))
 >        assertEmptyAttributes EAttribsImport atts
->        pSemi
->        return [ISImport pos names]
+>        items <- pImportExportList pos pImportItem
+>        return [ISImport pos items]
 
-> pImportItem :: SV_Parser Id
+> pImportItem :: SV_Parser (Id, Position)
 > pImportItem =
 >     do pkgPos <- getPos
 >        pkg <- pWord <?> "package name"
 >        pSymbol SV_SYM_colon_colon
->        (pSymbol SV_SYM_star >> return (mkId pkgPos (mkFString pkg)))
+>        pos <- getPos
+>        (pSymbol SV_SYM_star >> return (mkId pkgPos (mkFString pkg), pos))
 >         <|>
->         do pos <- getPos
->            var <- pWord <?> "imported identifier"
+>         do var <- pWord <?> "imported identifier"
 >            (failWithErr (pos, EUnsupportedImport pkg var))
 
 Some of the topdefs (modules and functions) may be preceded by attributes.  To

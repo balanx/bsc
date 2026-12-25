@@ -28,3 +28,37 @@ erase E20Lib.bo
 compile_verilog_fail_error E20Use.bsv T0035 1 {} {-D EXPORT_IFC_FIELDS}
 erase E20Lib.bo
 compile_verilog_pass E20bUse.bsv {} {-D EXPORT_IFC_FIELDS}
+
+# Package imports and exports each fit on one line (syntax.md 4.3).
+# LineEndUse ends with a semicolon-free export at the end of the file.
+compile_verilog_pass_no_warning LineEndUse.bsv mkLineEndTop
+if { $vtest == 1 } {
+    find_regexp mkLineEndTop.v {mkLineEnd u\(}
+}
+set line_error(P0005) {Unexpected identifier `mkB'; expected `,' or `;'}
+set line_error(P0229) {An import or export statement must fit on one line\.}
+set line_error(P0230) {Only one import or export statement is allowed per line\.}
+foreach {variant code line column} {
+    IMPORT_SAME_LINE     P0230  5 18
+    EXPORT_NO_COMMA      P0005  7 12
+    IMPORT_SPLIT         P0229 10  5
+    EXPORT_SPLIT         P0229 13  5
+    EXPORT_PKG_SPLIT     P0229 16  5
+    EXPORT_CLOSE_SPLIT   P0229 19  5
+    IMPORT_KEYWORD_SPLIT P0229 22  5
+    EXPORT_KEYWORD_SPLIT P0229 25  5
+    IMPORT_LIST_SPLIT    P0229 28  5
+    EXPORT_LIST_SPLIT    P0229 31  5
+    SEMI_SPLIT           P0229 34  5
+    IMPORT_TWICE         P0230 36 19
+    EXPORT_TWICE         P0230 38 13
+    IMPORT_EXPORT        P0230 40 19
+    EXPORT_IMPORT        P0230 42 19
+} {
+    erase LineEndErr.bo
+    compile_verilog_fail_error LineEndErr.bsv $code 1 {} "-D $variant"
+    if { $vtest == 1 } {
+        set message [format {line %d, column %d: \(%s\)\s+%s} $line $column $code $line_error($code)]
+        find_regexp LineEndErr.bsv.bsc-vcomp-out $message
+    }
+}
