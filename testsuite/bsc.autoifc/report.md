@@ -8,22 +8,33 @@
 
 ### 1.1 当前回归
 
-2026-12-23 在本仓库中用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库按官方默认方式构建（真正的 Yices 和 STP，见[附录 A.2](#a2-从新的仓库构建)），版本显示为 `untagged-g1cf7ebd`，即 v0.2.10 加上本节末尾所列的修改；在 `testsuite/` 下执行 `env -u LD_LIBRARY_PATH make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时 10.2 分钟。清空 `LD_LIBRARY_PATH` 是为了确认用的是本仓库构建的求解器。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。新仓库默认不启用长测试，用 `make -C bsc.long_tests MPEG4 conflict_free_large log2_loop` 启用与以前相同的 5 个 `.exp` 后，在各自目录补跑（56 项，全部通过）。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,625 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。v0.2.2 起几次重构的 RTL 对照：bsc.autoifc 生成的 238 个 RTL 文件与重构前保存在仓库外 `../bsc-rtl/`（相对仓库根目录）的基线比较，只改编译器时逐字节相同；v0.2.5、v0.2.8 改了 Prelude，各有 6 个文件中展开器生成的中间信号编号移动，按 [syntax.md §8.4](syntax.md#84-生成检查与增量编译) 归一后相同（v0.2.8 的 `native/mkRangeDynamic.v` 还须代入表达式名中嵌着的编号，见[可选改进](#21-可选改进记录确认需要时再做)）。本次回归包含 v0.2.10 之后在本仓库所做的修改：`output reg` 的写入信号改用端口名（`cnt$D_IN`、`cnt$EN`），bsc.autoifc 中 18 个 RTL 文件的变化只有改名和随之而来的语句顺序；原生模块的 `Clock`、`Reset` 参数以参数名为端口名（`c2`、`r2`），15 个 RTL 文件的变化只有改名、对齐和换行，以及两个文件中两个时钟域的 `always` 块对调；`no_default_clock` 去掉原生模块的 `CLK` 引脚，包括作 Bluesim 顶层，原有用例的 RTL 不变；`no_default_reset` 的模块中寄存器写初值时报 P0225。bsc.autoifc 因此从 1,075 项增至 1,132 项。v0.1 的全回归比 `autoifc` v1.2 多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
+2026-12-25 取消模块别名对时钟和复位形参的专门限制后，选取[模块别名和综合根](specialization/specialization.exp)、[跨包转出与时钟参数](native/native.exp)、[条件端口](conditional/conditional.exp)的相关用例，**158 项全部通过**。另用 [SpecAliasClocks](specialization/SpecAliasClocks.bsv) 单独验证二进制依赖。只提供目标包 `SpecRootClock.bo` 时，关闭版本和时间戳后，5 份 RTL 与从源码编译的结果逐字节一致。Verilator 检查通过，Icarus Verilog 和 Bluesim 仿真均得到 `y = 15`。
+
+2026-12-25 统一[生成接口的转出](syntax.md#43-生成的接口类型)并限制包的 `import`、`export` 不得折行、每行最多一条后，仅运行相关回归。选取基本端口、模块头、模块别名、BSV 导入导出的相关用例，另跑 [gensign](../bsc.driver/gensign/gensign.exp)、[unused_imports](../bsc.driver/unused_imports/unused_imports.exp)、[EBadExport](../bsc.interra/messages/EBadExport/EBadExport.exp) 和 [makedepend](../bsc.bluetcl/packages/makedepend/makedepend.exp)。合计 **388 项通过，4 项预期失败，0 项意外失败**。以下全回归数字对应这两处修改之前的版本。
+
+2026-12-25 加入输出寄存器重名检查（G0150）和同名异型端口的分支检查（P0227）后，在独立目录中启用 5 个长测试，与常规套件一起执行 `env -u LD_LIBRARY_PATH make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`。881 个 `.exp` 合计 **26,686 项通过，133 项预期失败，0 项意外失败**。逐项对照修改前的记录，只有 [基本端口](native/native.exp) 新增 15 项、[条件端口](conditional/conditional.exp) 新增 19 项。`bsc.autoifc` 原有的 258 个生成 RTL 文件逐字节不变。
+
+<details>
+<summary>修改前的回归记录和历次 RTL 对照</summary>
+
+2026-12-25 在本仓库中用测试套件自带的并行目标运行：编译器、读回工具、Bluesim 运行库和标准库按官方默认方式构建（真正的 Yices 和 STP，见[附录 A.2](#a2-从新的仓库构建)），源码为 v0.3.0（本仓库的 `026084dc`）加上本节末尾所列的修改；在 `testsuite/` 下执行 `env -u LD_LIBRARY_PATH make -j12 INIT=bsc SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1 checkparallel`，用时约 10 分钟。清空 `LD_LIBRARY_PATH` 是为了确认用的是本仓库构建的求解器。启用 Verilog、Bluesim 和中间文件读回，未启用 SystemC。新仓库默认不启用长测试，用 `make -C bsc.long_tests MPEG4 conflict_free_large log2_loop` 启用与以前相同的 5 个 `.exp` 后，在 `bsc.long_tests` 中同样用 `checkparallel` 补跑（56 项，全部通过），之后用 `make -C bsc.long_tests disable` 关闭。881 个 `.exp` 各自的 `testrun.sum` 合计 **26,652 项通过，133 项预期失败，0 项意外失败**，没有 unresolved 或 untested 项。重建编译器后的第一次运行中，bsc.lib 的 Divide、SquareRoot 有 4 个 Bluesim 用例（16 项）失败：编译器的版本号随提交变了，标准库中外部函数的 `.ba`（如 `rand32.ba`）记录的仍是旧版本号，Bluesim 链接时报 S0005；按 [A.1](#a1-linux) 重建标准库后，本次运行全部通过。v0.2.2 起几次重构的 RTL 对照：bsc.autoifc 生成的 238 个 RTL 文件与重构前保存在仓库外 `../bsc-rtl/`（相对仓库根目录）的基线比较，只改编译器时逐字节相同；v0.2.5、v0.2.8 改了 Prelude，各有 6 个文件中展开器生成的中间信号编号移动，按 [syntax.md §8.4](syntax.md#84-生成检查与增量编译) 归一后相同（v0.2.8 的 `native/mkRangeDynamic.v` 还须代入表达式名中嵌着的编号，见[可选改进](#21-可选改进记录确认需要时再做)）。v0.3.0 相对 v0.2.10 的修改：`output reg` 的写入信号改用端口名（`cnt$D_IN`、`cnt$EN`），bsc.autoifc 中 18 个 RTL 文件的变化只有改名和随之而来的语句顺序；原生模块的 `Clock`、`Reset` 参数以参数名为端口名（`c2`、`r2`），15 个 RTL 文件的变化只有改名、对齐和换行，以及两个文件中两个时钟域的 `always` 块对调；`no_default_clock` 去掉原生模块的 `CLK` 引脚，包括作 Bluesim 顶层，原有用例的 RTL 不变；`no_default_reset` 的模块中寄存器写初值时报 P0225。bsc.autoifc 因此从 1,075 项增至 1,132 项。本次回归还包含 v0.3.0 之后的修改：新增不写 `package` 的用例（[NativeNoPkg](native/NativeNoPkg.bsv)）和门面包转出原生模块的用例（[NativeFacadeUse](native/NativeFacadeUse.bsv)）；`import`、`export` 行尾的 `;` 可省（解析器改动，见 [syntax.md §4.3](syntax.md#43-生成的接口类型)，用例 [LineEndUse](header/LineEndUse.bsv)），上游 [makedepend](../bsc.bluetcl/packages/makedepend/makedepend.exp) 的一个期望随之更新。bsc.autoifc 增至 1,159 项。v0.1 的全回归比 `autoifc` v1.2 多出 85 项：40 项是 `<>` 连接基本端口的用例（[NativeBasicConnect](native/NativeBasicConnect.bsv)）；11 项是补充的用例（端口列表中的 `inout`、原生根作 Bluesim 顶层的两种链接、不单独综合的老语法模块内联）；34 项来自 v0.1 之前先放入的 4 个独立修复的测试：bsc.binary 的 [`deterministic`](../bsc.binary/deterministic/deterministic.exp)（10 项）、bsc.driver 中 [`depend`](../bsc.driver/depend/depend.exp) 的 `-u` 场景（15 项）和 bsc.verilog 的 [`bit_blast`](../bsc.verilog/bit_blast/bit_blast.exp)（9 项）；b1197 的期望更新在 `autoifc` 中已有。环境中没有 `showrules` 工具，[bsc.showrules](../bsc.showrules/) 整组跳过。
+
+</details>
 
 | 范围 | 通过 | 预期失败 | 意外失败 |
 |---|---:|---:|---:|
-| 30 个常规套件 | 26,512 | 133 | 0 |
+| 30 个常规套件 | 26,630 | 133 | 0 |
 | [长测试](../bsc.long_tests/) | 56 | 0 | 0 |
 
-下列专项结果已计入常规套件。[bsc.autoifc](./) **1,075 项全部通过**，含 171 次 `.bo` 读回、9 次 `.ba` 读回和 6 次 Verilator 检查。
+下列专项结果已计入常规套件。[bsc.autoifc](./) **1,193 项全部通过**，含 184 次 `.bo` 读回、11 次 `.ba` 读回和 6 次 Verilator 检查。
 
 | 范围 | 通过项 |
 |---|---:|
-| `body / clocks / connect / header / interface / names / params` | 163 |
-| [基本端口](native/native.exp) | 424 |
+| `body / clocks / connect / header / interface / names / params` | 223 |
+| [基本端口](native/native.exp) | 463 |
 | [独立生成](specialization/specialization.exp)，含 E25、模块别名、多个综合根和 23 组文件检查 | 157 |
 | [组合接口](composite/composite.exp) | 230 |
-| [条件端口](conditional/conditional.exp) | 101 |
+| [条件端口](conditional/conditional.exp) | 120 |
 
 [bsc.bluetcl](../bsc.bluetcl/) 实际运行 **265 项，全部通过**，含 [43 项端口检查](../bsc.bluetcl/targeted/port_types/port_types.exp)和 [45 项老接口包装检查](../bsc.bluetcl/packages/expandPorts/expandPorts.exp)。默认安装未注册可选的 [InstSynth](../bsc.bluetcl/packages/InstSynth/InstSynth.exp) 包，该组另测，未计入总数。
 
@@ -82,7 +93,7 @@ E 系列用手写接口检查 BSV 的既有行为。E12、E13、E18c、E22 见[�
 | [NativeClassic](native/NativeClassic.bs)、[NativeClassicLib](native/NativeClassicLib.bsv)、[NativeFinal](native/NativeFinal.bsv) 的 `WRITE_INST` | Classic 包实例化原生模块（直接实例化和经 `replicateM`）各报一次 T0160。BSV 规则中用 `<=` 写实例端口报 P0226，提示改用 `assign`，不再报出内部类型 `InputPort__` |
 | [NativeNames](native/NativeNames.bsv)、[NativeRange](native/NativeRange.bsv)、[NativeScopes](native/NativeScopes.bsv) | [内部名](syntax.md#51-端口寄存器和名字)：读输入 `x` 和 `output reg cnt` 的临时信号名为 `x_BIT_0_CONCAT_x_BITS_1_TO_0___d4`、`IF_cnt_BIT_0_THEN_x_ELSE_1___d4`，不出现 `_w_wget` 和 `cnt_reg_`；写入信号为 `cnt$EN`、`cnt$D_IN`。`output reg r` 与用户声明的 `r_reg` 共存时，前者为 `r$D_IN`，后者保留 `r_reg$D_IN`（[NativeOutputReg](native/NativeOutputReg.bsv)） |
 | [NativeOutputRegClash](native/NativeOutputRegClash.bsv) | `-inline-reg`、`-no-inline-reg` 和 `-remove-dollar` 下，`cnt$EN`、`cnt$D_IN` 与输入端口重名各报一次 G0150。组合接口字段扁平化后与 `ctrl_cnt$EN` 重名、输入端口与中间信号 `cnt_reg$EN` 重名也报 G0150。`cnt$EN_next` 和 `cnt_D_IN` 可正常使用 |
-| [ClockOutputReg](clocks/ClockOutputReg.bsv) | `output reg` 有初值时按 `RST_N == `BSV_RESET_VALUE` 同步复位，无初值时不复位；额外的 `Clock`、`Reset` 参数不影响它；父模块 `reset_by r2` 连到它的复位参数端口 `r2`，`noReset` 接 `!`BSV_RESET_VALUE`；`-reset-prefix RSTX` 同时改默认复位的端口名和复位条件，复位参数仍是 `r2`；`mkRegA` 加普通 `output` 得到异步复位 |
+| [ClockOutputReg](clocks/ClockOutputReg.bsv) | `output reg` 有初值时按 `` RST_N == `BSV_RESET_VALUE `` 同步复位，无初值时不复位；额外的 `Clock`、`Reset` 参数不影响它；父模块 `reset_by r2` 连到它的复位参数端口 `r2`，`noReset` 接 `` !`BSV_RESET_VALUE ``；`-reset-prefix RSTX` 同时改默认复位的端口名和复位条件，复位参数仍是 `r2`；`mkRegA` 加普通 `output` 得到异步复位 |
 | [ClockNoReset](clocks/ClockNoReset.bsv) | `no_default_reset` 的模块中，不写初值的 `output reg` 和 `reg` 照常编译，没有 `RST_N`；给它们写初值时在声明处报 P0225，指出是哪个端口或寄存器，不再报暴露内部名 `cnt_reg` 的 G0119 |
 | [ClockNoPin](clocks/ClockNoPin.bsv)、[ClockNoPinErr](clocks/ClockNoPinErr.bsv) | `no_default_clock` 的原生模块没有 `CLK` 引脚：纯组合模块为 `mkNoPinAdd(a, b, sum)`；时钟父模块实例化时不连 `CLK`；无引脚模块中可再实例化无引脚模块；带时钟参数的模块为 `mkNoPinMixed(c2, r2, a, y)`，`c2` 域的寄存器照常工作；各具体化同样没有引脚；只写 `no_default_clock` 时保留 `RST_N`；老语法测试平台驱动它，Bluesim 与 Verilog 仿真输出相同。只有输出的这种模块作 Bluesim 顶层时照常有时钟，`-m 3` 正常结束。`output reg`、`reg`、调用 `$display` 的规则、带 `CLK` 的子模块各报一次 G0149，并指出是哪一个 |
 | [NativeConnect](native/NativeConnect.bsv)、[ClockDrive](clocks/ClockDrive.bsv) | 驱动实例输入的内部规则按端口命名：`connect_us_0_a`、`connect_us_1_ci_0_x`、内联模块中的 `connect_p_u_a`，调度信息中不再出现 `_port_connect_N`。从另一时钟域驱动实例输入只报一次 G0007，指出端口 `u.a`，不暴露内部规则 |
@@ -191,7 +202,7 @@ verilator --lint-only -Werror-UNOPTFLAT \
 |---|---|
 | [PortProtocol](composite/PortProtocol.bsv)、[PortChildren](composite/PortChildren.bsv)、[Composite](composite/Composite.bsv) | 跨包类型、嵌套向量、双翻转、显式泛型实参、交换 `<>` 两端。`mkGeneric` 两条实例在清单中共用一份 `mkSlice` |
 | [CompositeInline](composite/CompositeInline.bsv)、[CompositeParent](composite/CompositeParent.bsv)、[CompositeTB](composite/CompositeTB.sv) | 引用参数内联、别名改绑、向量元素、分段驱动和动态读取。14 个顶层共核对 2,048 组输入，老语法父模块 `mkOldParent` 实例化原生模块 |
-| [CompositeConnect](composite/CompositeConnect.bsv)、[CompositeErrors](composite/CompositeErrors.bsv) | `mkConnection` 的库导入、本地同名和未导入情形，类型、方向和长度。原生模块头中的老语法接口和手写端口实现报 T0159。检查动态目标、隐式条件、整组和切片重叠。读取放在驱动之前的 9 种写法编译通过，未驱动的位为零。`INFER_OWNER` 核对整组推断的归属：经函数结果或元组解构连接 `mkSlice` 时报 T0159，另有直接连线或经实例别名时推断成功 |
+| [CompositeConnect](composite/CompositeConnect.bsv)、[CompositeErrors](composite/CompositeErrors.bsv) | `mkConnection` 的库导入、本地同名和未导入情形，类型、方向和长度。原生模块头中的老语法接口和手写端口实现报 T0159。检查动态目标、隐式条件、整组和切片重叠。读取放在驱动之前的 9 种写法编译通过，未驱动的位为零。`INFER_OWNER` 核对整组推断的归属：经函数结果或元组解构连接 `mkSlice` 时报 T0163，另有直接连线或经实例别名时推断成功 |
 | [CompositeFlipped](composite/CompositeFlipped.bsv) | 泛型 `Flipped#(ifc)` 用 `Reg#(Bit#(8))`、函数类型或 `Bit#(8)` 实例化时，各报一条 T0031，说明 `Flipped` 需要原生端口接口并给出类型，不出现内部类 `Flip__`；用组合接口 `Link` 时编译通过 |
 | [CompositeWarnings](composite/CompositeWarnings.bsv) | `-unspecified-to 1` 下只对未驱动位报 G0131 并补零。用 `-warn-unread-instance-output` 开启 G0134 后指出未读实例输出路径 |
 | [CompositeDomains](composite/CompositeDomains.bsv)、[CompositeDomainsTB](composite/CompositeDomainsTB.sv) | 两个实例共享 `mkLaneBox` 的同一个具体化，独立接入时钟复位。核对 1,024 组流数据 |
@@ -297,10 +308,10 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 
 ## 2. 遗留问题
 
-这里只列尚未关闭的问题，已关闭的问题直接删除。评审过程和历史结论见 git 历史中的 `suggest.md`（评审对象为 `syntax.md`、`impl.md`、`report.md` 及分支 `autoifc` 相对上游 `d0ecddfd` 的全部改动，2026-12-17 初评，2026-12-18 至 2026-12-20 复核）。
+这里只列尚未关闭的问题，已关闭的问题直接删除。评审过程和历史结论见原开发仓库 git 历史中的 `suggest.md`（评审对象为 `syntax.md`、`impl.md`、`report.md` 及分支 `autoifc` 相对上游 `d0ecddfd` 的全部改动，2026-12-17 初评，2026-12-18 至 2026-12-20 复核）；本仓库由导出的源码新建，没有这段历史。
 
 - 分支 `autoifc` 的 v1.2 包含哈希命名、第 2 批遗留问题和本轮清理，提交前全回归 31 个套件 26,483 项通过、133 项预期失败、0 项意外失败。
-- 分支 `autoifc`（曾名 `pr1`）在上游之上先放 4 个与本特性无关的修复，再合并原 `autoifc` 至 v1.2 的提交。v0.1 对应端口树遍历和 Prelude 协议的重构，本仓库没有单独的 v0.1 提交。修改的起点和清单见[相对起点的修改](impl.md#9-相对起点的修改)，v0.1 的全回归见[当前回归](#11-当前回归)。
+- 分支 `autoifc`（曾名 `pr1`）在上游之上先放 4 个与本特性无关的修复，再合并原 `autoifc` 至 v1.2 的提交；端口树的遍历和 Prelude 协议的重构提交为 v0.1，即 `../pr/5-native-ports.patch`；本仓库没有单独的 v0.1 提交，从 v0.1.1（`c703e6d3`）开始。修改的起点和清单见[相对起点的修改](impl.md#9-相对起点的修改)，v0.1 的全回归见[当前回归](#11-当前回归)。
 - 复查新语法代码结构后记下的问题已全部关闭（v0.2.2 起），已做的改动和有意不改的理由见 [impl.md 的代码结构的取舍](impl.md#111-代码结构的取舍)。
 
 ### 2.1 可选改进（记录，确认需要时再做）
@@ -321,6 +332,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 
 前端随模块规模超线性增长，老语法同样如此。约束合并已改为一次合并一组，路径分析只搜索能到达目标的节点；并行编译仍在研究。
 
+- **测量用的设计。** 本节的老语法单模块 512 条规则、新语法单模块 512 个实例、砖头设计（`mkBrick`、`mkGroup`），以及并行方案估计所用的 33–73 个模块的合成设计，都是为这些测量临时生成的，只用于计时和剖析。它们不是编译器的功能，也不是测试用例，从未提交到仓库，也没有删除过；表中的数字是当时的实测记录，不能从仓库直接重跑。仓库中可以重跑的计时见 [§1.5.2](#152-方案-c-布局和性能) 的 `benchmark.py`。并行编译尚未实现，仍在研究，见下文的并行方案。
 - **超线性的来源。** 单个模块含 N 个实例或规则时，只有实例或只有 `let` 时耗时线性增长，超线性来自规则（新语法中，每个实例输入的驱动也是一条内部规则）。改进前的剖析（`-prof -fprof-auto-top`，N=512）：
   - 类型检查的约束合并占总时间的 57.5%（老语法规则）和 48.3%（新语法）。原来的 `TCMisc.joinCtxs` 每次对全部谓词排序分组，却只合并一对重复谓词，再递归处理剩下的，近似 O(P² log P)。
   - 新语法的长组合链：`APaths.aPathsPreSched` 中 `findReachables` 对 514 个源点各做一次带路径的深度优先遍历，占 22.8%，随链长二次增长。这是逐个实例串成组合链的极端情形，已处理，见下文。
@@ -345,7 +357,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
   | 分层砖头 16 组 × 16 块 | 2.37 → 2.30 s | 不变（在误差内） |
 
 - 对并行编译的含义：两者互补。约束合并的算法改进针对大模块，以及单个模块的路径分析、调度，这些都是树枝并行覆盖不到的；树枝并行针对大量不同的小模块，这正是算法改进几乎无效的地方。
-- 由许多小模块组成的设计：砖头模块 `mkBrick` 含一个寄存器和一条规则，值参数 `k` 各不相同，每块都是不同的 key；组装模块 `mkGroup` 实例化若干块，顶层再实例化若干组。实测（8 核理论上限按"前端 + 生成时间 ÷ 8"估计，关键路径只有一块砖头加一个组加顶层，可以忽略）：
+- 由许多小模块组成的设计（测量用的临时设计，见本节开头）：砖头模块 `mkBrick` 含一个寄存器和一条规则，值参数 `k` 各不相同，每块都是不同的 key；组装模块 `mkGroup` 实例化若干块，顶层再实例化若干组。实测（8 核理论上限按"前端 + 生成时间 ÷ 8"估计，关键路径只有一块砖头加一个组加顶层，可以忽略）：
 
   | 形状 | 模块数 | 前端（串行） | 生成全部模块 | 总计 | 8 核理论上限 |
   |---|---:|---:|---:|---:|---|
@@ -368,7 +380,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 ### A.1 Linux
 
 - 本次使用 GHC 9.6.6 编译工作区的 `bsc` 和 `bluetcl`，回归使用从源码重建的 129 个标准库 `.bo`。回归使用 DejaGnu、Expect、Python 3、Icarus Verilog 14.0 和 Verilator 5.022。命令见[当前回归](#11-当前回归)。
-- 构建：在仓库根目录执行 `make -C src/comp install` 安装 `bsc` 和 `bluetcl`；这要求第三方库已经建好，新的克隆或导出的源码先按 [A.2](#a2-从新的仓库构建) 完整构建一次。回归读回中间文件用的 `dumpbo`、`dumpba`、`vcdcheck`、`bsc2bsv` 由 `make -C src/comp install-utils` 构建并装入 `inst/bin`；`install` 不更新它们，旧工具会读错或拒绝新格式的文件。改动 Prelude 或 `.bo`、`.ba` 格式号后，执行 `make -C src/Libraries install PREFIX=$PWD/inst` 重建标准库。编译器版本变化后执行 `make -C src/bluesim install`，否则 Bluesim 会多输出一条版本警告，`bsc.bluesim` 中的 `sysShowVersionTimestamps` 会失败。
+- 构建：在仓库根目录执行 `make -C src/comp install` 安装 `bsc` 和 `bluetcl`；这要求第三方库已经建好，新的克隆或导出的源码先按 [A.2](#a2-从新的仓库构建) 完整构建一次。回归读回中间文件用的 `dumpbo`、`dumpba`、`vcdcheck`、`bsc2bsv` 由 `make -C src/comp install-utils` 构建并装入 `inst/bin`；`install` 不更新它们，旧工具会读错或拒绝新格式的文件。改动 Prelude 或 `.bo`、`.ba` 格式号后，执行 `make -C src/Libraries install PREFIX=$PWD/inst` 重建标准库。编译器版本变化后执行 `make -C src/bluesim install`，否则 Bluesim 会多输出一条版本警告，`bsc.bluesim` 中的 `sysShowVersionTimestamps` 会失败；同时重建标准库，否则标准库中外部函数的 `.ba`（如 `rand32.ba`）记录的仍是旧版本号，Bluesim 链接时报 S0005，bsc.lib 中 Divide、SquareRoot 的 Bluesim 用例会失败。版本号取自构建时的提交，提交或 amend 之后都会变。
 - 本机构建需设置下列环境变量，路径因机器而异：`PKG_CONFIG_PATH` 指向 Tcl 8.6 的 `pkgconfig` 目录；`GHC_PACKAGE_PATH` 指向 cabal 的包库，末尾保留 `:` 以继续使用全局库；`LIBRARY_PATH` 添加附加库目录。例如：
 
   ```bash
@@ -389,7 +401,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 
   - 本机没有 SystemC，要加 `SYSTEMCTEST=0`。中间文件读回要加 `DO_INTERNAL_CHECKS=1`，读回工具须在 `inst/bin` 中。`TEST_RELEASE` 默认为 `../inst`。
   - 这些目标先清理整个 testsuite。结果写在各目录的 `testrun.sum` 中，合计方法见[当前回归](#11-当前回归)。在某个套件目录执行 `make check` 时，先运行该目录，再运行子目录，日志中有两份汇总，统计时相加。
-  - `fullcheck`、`fullparallel` 启用长测试后不会恢复，之后的 `make check` 也会运行全部长测试。用 `make -C bsc.long_tests disable` 关闭，再用 `make -C bsc.long_tests MPEG4 conflict_free_large` 启用本次回归所用的两组。`bsc.long_tests` 的 `make check` 不清理旧文件，更换 `.ba` 格式号后要先执行 `make -C bsc.long_tests clean`，否则旧 `.ba` 会触发 S0005。
+  - `fullcheck`、`fullparallel` 启用全部长测试后不会恢复，之后的 `make check` 也会运行它们，用 `make -C bsc.long_tests disable` 关闭。本次回归启用的就是全部长测试：`make -C bsc.long_tests MPEG4 conflict_free_large log2_loop`，共 5 个 `.exp`，见[当前回归](#11-当前回归)。`bsc.long_tests` 的 `make check` 不清理旧文件，更换 `.ba` 格式号后要先执行 `make -C bsc.long_tests clean`，否则旧 `.ba` 会触发 S0005。
   - 未安装 `showrules` 时，`bsc.showrules` 整组跳过。
 - 手工编译原生顶层时，在用例目录执行 `bsc -verilog -u -g mkTop X.bsv`，将 `mkTop` 和 `X.bsv` 换成实际名称。改变 `-D` 宏定义或生成选项后，去掉 `-u`，按依赖顺序逐包重编。
 - 负例以各目录 `.exp` 的选项和预期诊断为准。例如 [E15](body/body.exp) 传入 `-D DUPN=3`，[E17c](connect/connect.exp) 传入 `-D WITHPATH` 时预期编译失败。E17c 的外部检查在安装 Verilator 时自动执行，覆盖手写方法和原生端口。未安装时跳过外部检查。
@@ -444,7 +456,7 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
          make -C src -j8 install GHCJOBS=8
      ```
   5. 构建读回工具：`make -C src/comp install-utils`（环境变量同上）。`make -C src install` 不构建 `dumpbo` 等工具，而 `DO_INTERNAL_CHECKS=1` 的中间文件读回和 [`check_files.py`](specialization/check_files.py) 的 `legacy_roots` 都要用到它们。
-  6. 检查：`inst/lib/SAT` 中是真库；清空 `LD_LIBRARY_PATH` 后，`bsc` 在 `-sat-yices` 和 `-sat-stp` 下都能编译，`LD_DEBUG=libs` 显示加载的是本仓库 `inst/lib/SAT` 中的库。在本目录执行 `env -u LD_LIBRARY_PATH make check SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1`，1,075 项全部通过，与此前用桩构建、在原环境中运行的结果相同；不加 `DO_INTERNAL_CHECKS=1` 时少 182 项中间文件读回的检查，只有 893 项。
+  6. 检查：`inst/lib/SAT` 中是真库；清空 `LD_LIBRARY_PATH` 后，`bsc` 在 `-sat-yices` 和 `-sat-stp` 下都能编译，`LD_DEBUG=libs` 显示加载的是本仓库 `inst/lib/SAT` 中的库。在本目录执行 `env -u LD_LIBRARY_PATH make check SYSTEMCTEST=0 DO_INTERNAL_CHECKS=1`，1,193 项全部通过。关闭内部检查后少 197 项，996 项全部通过。v0.3.0 加入新用例之前为 1,075 项（不加时 893 项），与此前用桩构建、在原环境中运行的结果相同。
 
 ### A.3 Windows（MSYS2）
 

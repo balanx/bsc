@@ -286,7 +286,7 @@ end
 
 端口值只由 `inputWithId__`、`outputWithId__` 构造。
 
-**原语。** 共 22 个，在 [`Prim`](../../src/comp/Prim.hs) 中有同名的 `PrimPort*` 构造。
+**原语。** 共 21 个，在 [`Prim`](../../src/comp/Prim.hs) 中有同名的 `PrimPort*` 构造。`Prim` 中另有两个构造没有对应的 Prelude 原语：展开器内部的占位 `PrimPortFinal`（见[读取得到最终值](#151-读取得到最终值)），以及为保持编码暂留的 `PrimPortSliceMask`（见 [§1.11](#111-代码结构的取舍)）。
 
 | 用途 | 原语 |
 |---|---|
@@ -417,7 +417,7 @@ v0.1 的端口树重构之后，又复查了一遍新语法的代码。下表记
 
 [`addCompositeTypes`](../../src/comp/PortDecls.hs) 为可翻转接口生成内部 `$Flipped` 对偶类型，遇到重名再加编号。两个声明各带指向对方的 `PIComposite`，并定义双向的 [`Flip__`](../../src/Libraries/Base1/Prelude.bs) 实例。`Flipped` 是关联类型函数。每个基本字段交换方向，子接口递归翻转，[`Vector.bs`](../../src/Libraries/Base1/Vector.bs) 中 `Vector` 的 `Flip__` 实例保持长度。名字、顺序、类型参数和对偶关系随 `.bo` 传递。`Flipped#(t)` 的 `t` 不是原生端口接口时（如 `Reg#(Bit#(8))`、函数类型或 `Bit#(8)`），找不到 `Flip__` 实例；[`ContextErrors`](../../src/comp/ContextErrors.hs) 把两个方向的谓词合成一条 T0031，按类型说明 `Flipped` 需要原生端口接口，不出现内部类名。
 
-[`StreamIO.bsv`](../../src/Libraries/Base1/StreamIO.bsv) 用普通组合接口和翻转别名实现[流接口](syntax.md#41-模块头)，沿用上表的类型分类。
+[`StreamIO.bsv`](../../src/Libraries/Base1/StreamIO.bsv) 用普通组合接口和翻转别名实现[流接口](syntax.md#44-组合接口)，沿用上表的类型分类。
 
 ### 3.2 端口赋值、变量改绑和整组连线
 
@@ -654,9 +654,9 @@ def suffix(key):
 
 ## 9. 相对起点的修改
 
-**起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.1.1（`c703e6d3`）加上基本端口的 `<>`（[§2.5](#25-端口之间的-)）。v0.1 的改动见原补丁 `../pr/5-native-ports.patch`。本仓库没有单独的 v0.1 提交。
+**起点**：上游 `d0ecddfd` 依次应用 `../pr/` 下的补丁 1–4，即分支 `autoifc` 中的 `3c68682b`。四个补丁与新语法无关：更新 b1197 的接口转储期望；`.bo` 字节确定（`GenBin`、`SolvedBinds`）；`-u` 检查编译读到的每个 `.bo`（`Depend`、`GenBin`、`BinData`）；修复 `bit_blast`（`AVerilog`）。**最新代码**：`autoifc` 的 v0.3.0，本节的统计即 `3c68682b` 到它的差异。v0.1 的全部修改即 `../pr/5-native-ports.patch`；本仓库没有单独的 v0.1 提交，从 v0.1.1（`c703e6d3`）开始。
 
-**规模**：`src/` 下 77 个文件，新增 19 个（3,099 行），修改 58 个（增 3,571 行，删 720 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
+**规模**：`src/` 下 79 个文件，新增 19 个（3,099 行），修改 60 个（增 3,592 行，删 720 行）。另有测试、`util/` 下的 Bluetcl 脚本和本目录的三份文档。
 
 ### 9.1 新增的源文件
 
@@ -704,7 +704,7 @@ def suffix(key):
 |  | [`IConv.hs`](../../src/comp/IConv.hs)（+44/−4） | 原生模块的公开入口和私有模块体，模块别名 |
 |  | [`IStateLoc.hs`](../../src/comp/IStateLoc.hs)（+8）、[`Prim.hs`](../../src/comp/Prim.hs)（+78） | 实现端口的实例对应的端口名；端口原语 `PrimPort*` |
 |  | [`ISyntax.hs`](../../src/comp/ISyntax.hs)（+2/−1）、[`ISimplify.hs`](../../src/comp/ISimplify.hs)（+2/−2）、[`FixupDefs.hs`](../../src/comp/FixupDefs.hs)（+1/−1） | 注释包内不保存自身的哈希；化简时保留 `IPackage` 的其余字段；导出 `fixUp` |
-| 后端 | [`AVerilog.hs`](../../src/comp/AVerilog.hs)（+80/−29） | `output reg` 端口（寄存器实例在 Verilog 中改用端口名，写入信号为 `o$D_IN`、`o$EN`）、端口注释、原生端口的分组；`bit_blast` 的修复来自补丁 4，这里只加 `output reg` 的分支 |
+| 后端 | [`AVerilog.hs`](../../src/comp/AVerilog.hs)（+76/−25） | `output reg` 端口（寄存器实例在 Verilog 中改用端口名，写入信号为 `o$D_IN`、`o$EN`）、端口注释、原生端口的分组；`bit_blast` 的修复来自补丁 4，这里只加 `output reg` 的分支 |
 |  | [`InlineReg.hs`](../../src/comp/InlineReg.hs)（+35/−33）、[`BackendNamingConventions.hs`](../../src/comp/BackendNamingConventions.hs)（+13/−2）、[`Verilog.hs`](../../src/comp/Verilog.hs)（+7） | `output reg` 直接作为端口更新；`VAOutputReg` |
 |  | [`AConv.hs`](../../src/comp/AConv.hs)（+5/−4）、[`SignalNaming.hs`](../../src/comp/SignalNaming.hs)（+5） | 读端口生成的信号以端口名命名 |
 |  | [`APaths.hs`](../../src/comp/APaths.hs)（+26/−10）、[`GraphWrapper.hs`](../../src/comp/GraphWrapper.hs)（+21/−1） | 组合环报 G0032 时按端口路径和驱动来源说明；求紧急度和输入到输出的路径时只搜索能到达目标的节点（`findReachablesTo`），结果不变，长组合链上不再随链长二次增长，见[报告的编译性能](report.md#23-编译性能) |
@@ -721,13 +721,14 @@ def suffix(key):
 | Bluetcl | [`bluetcl.hs`](../../src/comp/bluetcl.hs)（+61/−41）、[`TypeAnalysis.hs`](../../src/comp/TypeAnalysis.hs)（+5/−5）、[`TypeAnalysisTclUtil.hs`](../../src/comp/TypeAnalysisTclUtil.hs)（+29/−27） | 原生实例的类型和端口查询，`type full` 的 `input`、`output` 成员；只在打包顺序确定时给出字段的位偏移 |
 | 库 | [`Prelude.bs`](../../src/Libraries/Base1/Prelude.bs)（+345/−1） | 端口类型、端口原语和端口函数（含 `<>` 用的 `sinkOutput__`、`inputSource__`），`Flip__`/`Flipped`、`TIf__`，`PortGroupOp__`、`PortSide__`，端口的 `WrapField` 实例 |
 |  | [`Vector.bs`](../../src/Libraries/Base1/Vector.bs)（+2）、[`depends.mk`](../../src/Libraries/Base1/depends.mk)（+1） | `Vector` 的 `Flip__` 实例；`StreamIO` 的依赖 |
+| 构建 | [`update-build-version.sh`](../../src/comp/update-build-version.sh)（+1）、[`vendor/yices/v2.6/.gitignore`](../../src/vendor/yices/v2.6/.gitignore)（+3） | 与新语法无关：前者只在末尾多一个空行；后者忽略 `yices2` 目录，从导出的源码构建时 Yices 源码放在这里（[报告 A.2](report.md#a2-从新的仓库构建)） |
 
 ### 9.3 测试、脚本和文档
 
 | 范围 | 修改 |
 |---|---|
-| [`testsuite/bsc.autoifc/`](./) | 新增，164 个文件：`native`、`specialization`、`composite`、`connect`、`interface`、`clocks`、`conditional`、`params`、`header`、`body`、`names` 等用例，以及本目录的三份文档 |
-| [`testsuite/bsc.bluetcl/targeted/port_types/`](../bsc.bluetcl/targeted/port_types/) | 新增 6 个文件：原生端口和条件端口的 Bluetcl 查询 |
+| [`testsuite/bsc.autoifc/`](./) | 新增，177 个文件：`native`、`specialization`、`composite`、`connect`、`interface`、`clocks`、`conditional`、`params`、`header`、`body`、`names` 等用例，以及本目录的三份文档 |
+| [`testsuite/bsc.bluetcl/targeted/port_types/`](../bsc.bluetcl/targeted/port_types/) | 新增 5 个文件、修改 `port_types.exp`：原生端口和条件端口的 Bluetcl 查询 |
 | [`testsuite/bsc.bluetcl/packages/expandPorts/`](../bsc.bluetcl/packages/expandPorts/) | 13 个期望随 `expandPorts` 的位序更新：位段按 `pack` 的位序对应 |
 | `testsuite/bsc.options/` | 13 个期望：帮助和选项列表多了 3 个新选项 |
 | `testsuite/bsc.interra/preprocessorTestcases/define/` | 1 个期望：解析错误提示的候选 token 多了 `#` |
