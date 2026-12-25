@@ -67,7 +67,6 @@ checkNativeAliases (CPackage pkg _ _ imports _ defs _) = concatMap check aliases
     given a = case [ifc | CValueSign (CDef i (CQType _ (TAp _ ifc)) _) <- defs, i == a] of
         ifc:_ -> length (tyConArgs ifc)
         [] -> 0
-    wire t = maybe False (\c -> qualEq c idClock || qualEq c idReset) (leftCon t)
     check (a,t) =
       let err msg = (getPosition a, ENativeAliasDecl (getIdBaseString a ++ ": " ++ msg))
           target = getIdString t
@@ -75,11 +74,10 @@ checkNativeAliases (CPackage pkg _ _ imports _ defs _) = concatMap check aliases
         [(_,n,ts)]
           | n /= given a -> [err (target ++ " has " ++ show n ++ " type parameter(s). " ++
                                   "Write all of them in #(...).")]
-          | n == 0 && all wire ts ->
-              [err (target ++ " has no parameters other than Clock and Reset. Select it with -g instead.")]
-          | any wire ts ->
-              [err (target ++ " also has Clock or Reset parameters, which an alias cannot supply. " ++
-                    "Write a wrapper module instead.")]
+          -- Clock and Reset arguments can also be fixed, e.g. to
+          -- noClock and noReset. Check the actuals like any other call.
+          | n == 0 && null ts ->
+              [err (target ++ " has no parameters. Select it with -g instead.")]
           | otherwise -> []
         [] -> [err (target ++ " is not a module with a port list.")]
         _ -> []

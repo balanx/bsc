@@ -161,18 +161,45 @@ compile_verilog_pass_no_warning SpecAliasUse.bsv mkAliasUse
 if {$vtest} {
     find_regexp mkAliasUse.v {mkExample_w8 u\(}
 }
+
+# A direct root has external clock/reset pins. An alias that fixes these
+# parameters to noClock/noReset has neither those pins nor their optional ports.
+compile_verilog_pass_no_warning SpecAliasClocks.bsv mkAliasClocks {-g mkOptionalClock -g mkOptionalReset -g mkFoo5}
+if {$vtest} {
+    find_regexp mkOptionalClock.v {^  input  c2;$}
+    find_regexp mkOptionalClock.v {^  output \[7 : 0\] withClock;$}
+    find_regexp mkOptionalReset.v {^  input  r2;$}
+    find_regexp mkOptionalReset.v {^  output \[7 : 0\] withReset;$}
+    foreach {name value} {mkClockOff 1 mkResetOff 2 mkFoo5 5 mkBothOff 7} {
+        find_regexp $name.v [format {^// key: SpecAliasClocks::%s$} $name]
+        find_regexp $name.v [format {assign y = 8'd%d ;} $value]
+        find_regexp_fail $name.v {^  input  (c2|r2);$|withClock|withReset}
+        find_regexp mkAliasClocks.vlist [format {^%s\.v$} $name]
+    }
+    find_regexp mkFoo5.vlist {^mkFoo5\.v$}
+}
+erase SpecAliasClocks.bo
+erase SpecRootClock.bo
+compile_object_pass SpecAliasClocks.bsv mkAliasClocks
+link_objects_pass mkAliasClocks mkAliasClocks
+erase SpecRootClock.bo
+
 foreach {define message} {
     NOT_NATIVE {is not a module with a port list}
     MISSING_TYPES {has 1 type parameter}
-    NO_PARAMS {no parameters other than Clock and Reset}
-    CLOCK_ONLY {no parameters other than Clock and Reset}
-    CLOCK_MIXED {also has Clock or Reset parameters}
+    NO_PARAMS {mkPlain has no parameters\. Select it with -g instead\.}
     NESTED {must be defined at package scope}
     SHAPE {must instantiate a native module}
 } {
     compile_fail_error SpecAliasErrors.bsv P0228 1 "-D $define"
     find_regexp SpecAliasErrors.bsv.bsc-out $message
 }
+# Alias arguments receive the usual name, type and arity checks.
+compile_fail_error SpecAliasErrors.bsv T0004 1 {-D UNBOUND_CLOCK}
+find_regexp SpecAliasErrors.bsv.bsc-out {Unbound variable `c2'}
+compile_fail_error SpecAliasErrors.bsv T0020 1 {-D WRONG_CLOCK}
+find_regexp SpecAliasErrors.bsv.bsc-out {Expected type:\s+Clock\s+Inferred type:\s+Reset}
+compile_fail_error SpecAliasErrors.bsv T0081 1 {-D MISSING_VALUE}
 compile_fail_error SpecAliasErrors.bsv P0027 1 {-D ATTRIBUTES}
 compile_verilog_fail_error SpecAliasErrors.bsv G0135 1 mkBad {-D DYNAMIC}
 if {$vtest} {

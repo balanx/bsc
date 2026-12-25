@@ -187,13 +187,13 @@ end
 
 **模块别名。** `pNativeAlias` 把 `module A = T#(...)(...);` 解析为无参的原生模块 `A`，并用属性 `PPNativeAlias` 记录目标 `T`。
 
-- 读入导入签名后、类型检查前，`checkNativeAliases` 报告别名的声明错误（P0228）。
+- 读入导入签名后、类型检查前，[`checkNativeAliases`](../../src/comp/NativePorts.hs) 检查目标是否为原生模块、类型实参数量是否匹配，以及目标是否完全无参（P0228）。目标只要有类型形参或值形参，就可以固定实参。这里不按 `Clock`、`Reset` 等类型名筛选。实参的名字、类型和展开条件由普通实例化流程检查。
 - IConv 把 `$body_A` 中对 `T` 的引用改为 `$body_T`，并把记录改为解析后的限定名。因此 `A` 的本体就是带实参的 `T` 本体，不产生包装层级。
 - 生成时 `A` 沿用 `T` 的模块属性，包括 `PPOutputRegs`。
 - `A` 没有类型形参，`prepareInstance` 不按 `A` 的形参核对接口实参。
-- `A` 的 key 为 `包名::A`，按无参原生模块定名。只在 `-g` 指定或被生成的父模块实例化时生成。
+- `A` 的 key 为 `包名::A`，按无参原生模块定名。只在 `-g` 指定或被生成的父模块实例化时生成。别名绑定的 `noClock`、`noReset` 在目标本体内生效，对应的额外引脚和依赖这些引脚存在的条件端口随之消失。直接对目标使用 `-g` 的规则不变，见 [syntax.md §8.1](syntax.md#81-综合根与实参)。
 
-[`IExpandParams.prepareInstance`](../../src/comp/IExpandParams.hs) 在父模块中分开类型类字典与源码实参，归一化类型。`Clock`、`Reset` 作为独立连线按位置传入，不进 key。接口**类型**实参进入 key。函数、模块或接口**值**参数使本体沿调用者内联。
+[`IExpandParams.prepareInstance`](../../src/comp/IExpandParams.hs) 在父模块中分开类型类字典与源码实参，归一化类型。直接实例化时，非空 `Clock`、`Reset` 作为独立连线按位置传入，空实参记入 key。接口**类型**实参进入 key。函数、模块或接口**值**参数使本体沿调用者内联。
 
 **混合参数的静态检查。** `inspectParam` 按[值参数规则](syntax.md#42-模块参数)递归检查结构体、元组、向量与构造器载荷。`FreezeParam` 重建封闭常量，供独立生成和 key 计算使用。`CheckInline` 保留活的接口引用，仍检查相邻普通数据，包括未使用的元素。失败时 G0135 给出 `mkBoundary.m.p.b`、`mkBoundary.m.p[1].b` 等完整路径。
 

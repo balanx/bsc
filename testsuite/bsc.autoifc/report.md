@@ -290,7 +290,8 @@ python3 testsuite/bsc.autoifc/specialization/benchmark.py "$PWD/inst/bin/bsc" --
 |---|---|
 | [SpecAlias](specialization/SpecAlias.bsv) | `-g mkExample_w8` 只生成 `mkExample_w8`：文件头 key 为 `SpecAlias::mkExample_w8`，沿用目标的 `output reg`，实参 16 已代入，不产生 `mkExample` 的具体化。未选中的 `mkExample_w4` 不生成。`mkAliasTop` 同时实例化别名和同实参的直接调用，分别得到 `mkExample_w8` 和 `mkExample` 的默认名模块 |
 | [SpecAliasUse](specialization/SpecAliasUse.bsv) | 另一个包只导入别名，随之得到目标接口，实例化 `mkExample_w8` |
-| [SpecAliasErrors](specialization/SpecAliasErrors.bsv) | 以下情况报 P0228：目标不是新语法模块、少写类型实参、目标无参或只有时钟复位参数、目标同时有时钟复位和其他参数、在模块体内定义、右侧不是实例化。带属性报 P0027。实参不是展开期常量报 G0135，路径为 `mkBad.k` |
+| [SpecAliasClocks](specialization/SpecAliasClocks.bsv) | 直接选择只有 `Clock` 或 `Reset` 参数的目标时保留外部引脚和条件端口。别名 `mkClockOff`、`mkResetOff` 固定空实参后去掉对应引脚和条件端口。跨包别名 `mkFoo5` 固定 `noClock` 和整数 `5`，`mkBothOff` 通过类型别名和包级绑定固定时钟、复位与整数。四个别名保留各自的名字和 key，分别输出 1、2、5、7。父模块的清单包含四个子模块，Bluesim 编译、链接通过 |
+| [SpecAliasErrors](specialization/SpecAliasErrors.bsv) | 目标不是新语法模块、少写类型实参、目标完全无参、在模块体内定义或右侧不是实例化时报 P0228。时钟实参 `c2` 未定义报 T0004，把 `noReset` 传给 `Clock` 报 T0020，少传一个值实参报 T0081。带属性报 P0027。实参不是展开期常量报 G0135，路径为 `mkBad.k` |
 | [SpecRoots](specialization/SpecRoots.bsv) | 两种 `-g` 顺序下，展开期消息都按 `-g` 的顺序出现（`mkB` 定义在 `mkA` 之前）。两个根都出错时，默认只报 `-g` 中靠前的一个并停止，已生成的 `mkOk` 不写清单；加 `-continue-after-errors` 时两个错误都报出，`mkOk` 照常生成并写清单，出错的根不写清单；两个根共用的出错子模块只报一次 |
 | [SpecRootClock](specialization/SpecRootClock.bsv) | 只带 `Clock`、`Reset` 参数的模块直接作顶层，生成 `c2`、`r2`。还带 `Integer` 参数时报 G0137。Bluesim 能生成 `.ba`；它有输入端口，链接为 Bluesim 顶层时报 G0062，与上游对 `always_enabled` 方法的限制相同；只有输出端口的 `mkRootOut` 可以直接链接 |
 

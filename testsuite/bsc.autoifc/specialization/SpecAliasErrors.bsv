@@ -28,11 +28,14 @@ module mkBad = mkWide(3);
 `ifdef NO_PARAMS
 module mkBad = mkPlain;
 `endif
-`ifdef CLOCK_ONLY
-module mkBad = mkClockOnly(noClock);
+`ifdef UNBOUND_CLOCK
+module mkBad = mkClockOnly(c2);
 `endif
-`ifdef CLOCK_MIXED
-module mkBad = mkClockMixed(noClock, 3);
+`ifdef WRONG_CLOCK
+module mkBad = mkClockMixed(noReset, 3);
+`endif
+`ifdef MISSING_VALUE
+module mkBad = mkClockMixed(noClock);
 `endif
 `ifdef NESTED
 module mkHolder(Empty);
