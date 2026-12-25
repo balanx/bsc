@@ -23,7 +23,7 @@ import ListMap(lookupWithDefault)
 import Util
 import FileNameUtil(hasSuf)
 import PFPrint
-import Error(internalError, ErrorHandle)
+import Error(internalError, ErrorHandle, EMsg, ErrMsg(EOutputRegSignalClash), bsError)
 import Flags(Flags, removeInoutConnect, removeUnusedMods,
              useDPI, verilogDeclareAllFirst)
 import Id
@@ -49,12 +49,11 @@ import qualified GraphWrapper as G
 -- read the same register but remain wires.
 -- In the Verilog the register instance takes the name of its port, so its
 -- writes are o$D_IN and o$EN, like those of a register declared in the
--- body, instead of using the name of the storage instance (o_reg). No other
--- name can start with o$, because the port name is taken in the module.
-bindOutputRegs :: Flags -> [PProp] -> ASPackage -> (M.Map AId AId, ASPackage)
+-- body, instead of using the name of the storage instance (o_reg).
+bindOutputRegs :: Flags -> [PProp] -> ASPackage -> ([EMsg], M.Map AId AId, ASPackage)
 bindOutputRegs flags pps pkg
-  | S.null declared = (M.empty, pkg)
-  | otherwise = (targets, rename (aSubst readSubst pkg {
+  | S.null declared = ([], M.empty, pkg)
+  | otherwise = (clashes, targets, rename (aSubst readSubst pkg {
         aspkg_values = [d | d <- aspkg_values pkg, adef_objid d `S.notMember` declared],
         aspkg_state_outputs = [(M.findWithDefault i i renamed,t) | (i,t) <- aspkg_state_outputs pkg] }))
   where
@@ -73,9 +72,20 @@ bindOutputRegs flags pps pkg
     readSubst = M.fromList [(q,ASPort t o) | (o,t,(q,_)) <- bindings]
     portOf = M.fromList [(inst,o) | (o,_,(_,inst)) <- bindings]
     named avi = maybe avi (\o -> avi { avi_vname = o }) (M.lookup (avi_vname avi) portOf)
-    signals = M.fromList [(f avi, f (named avi)) | avi <- aspkg_state_instances pkg,
-                                                   M.member (avi_vname avi) portOf,
-                                                   f <- [mkDIN, mkEN]]
+    writes = [(o, f avi, f (named avi)) | avi <- aspkg_state_instances pkg,
+                                         Just o <- [M.lookup (avi_vname avi) portOf],
+                                         f <- [mkDIN, mkEN]]
+    signals = M.fromList [(old,new) | (_,old,new) <- writes]
+    -- '$' is legal inside a user identifier. Check the two actual wire
+    -- names before substitution can merge them with unrelated signals.
+    occupied = S.fromList $
+        [i | (i,t) <- aspkg_inputs pkg ++ aspkg_outputs pkg ++ aspkg_inouts pkg ++
+                       aspkg_parameters pkg ++ aspkg_state_outputs pkg, isNotZeroSized t] ++
+        map avi_vname (aspkg_state_instances pkg) ++
+        [i | ADef i t _ _ <- aspkg_values pkg ++ aspkg_inout_values pkg,
+             isNotZeroSized t, M.notMember i signals]
+    clashes = [(getIdPosition o, EOutputRegSignalClash (getIdString new) (getIdString o))
+              | (o,_,new) <- writes, S.member new occupied]
     rename p =
         let defs = [d { adef_objid = M.findWithDefault (adef_objid d) (adef_objid d) signals }
                    | d <- aspkg_values p]
@@ -101,10 +111,11 @@ bindOutputRegs flags pps pkg
 -- XXX this function is too big
 aVerilog :: ErrorHandle -> Flags -> [PProp] -> ASPackage -> ForeignFuncMap ->
             IO VProgram
-aVerilog errh flags pps pkg ffmap =
-       return (VProgram (map renameInoutPorts mods) dpi_decls comments)
+aVerilog errh flags pps pkg ffmap
+  | not (null clashes) = bsError errh clashes
+  | otherwise = return (VProgram (map renameInoutPorts mods) dpi_decls comments)
   where
-        (regOutputs,aspack) = bindOutputRegs flags pps pkg
+        (clashes,regOutputs,aspack) = bindOutputRegs flags pps pkg
         regPorts = S.fromList (M.elems regOutputs)
         native = not (null [() | PPNativeModule {} <- pps])
         vco = flagsToVco flags

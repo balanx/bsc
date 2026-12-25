@@ -604,6 +604,7 @@ data ErrMsg =
         | ENativeConnect !String
         | ENativeInfer !String
         | ENativeClockPin !String [(String, Position)]
+        | EOutputRegSignalClash !String !String
         | EPortConflict !String !Position
         | EPortUnassigned !String
         | WPortUnconnected !String
@@ -1472,6 +1473,10 @@ getErrorText (ENativeClockPin name uses) =
             " but these need its default clock:") $+$
      nest 2 (vcat [text (what ++ " at " ++ prPosition pos) | (what,pos) <- uses]) $+$
      s2par ("Clock them with a clock parameter of the module, or remove the attribute."))
+getErrorText (EOutputRegSignalClash signal reg) =
+    (Generate 150, empty,
+     s2par ("Internal signal " ++ quote signal ++ " for output register " ++ quote reg ++
+            " conflicts with another declaration in this module."))
 getErrorText (EPortConflict part prev) =
     (Generate 129, empty, s2par ("Port " ++ quote part ++ " is driven more than once.") $+$
         text "Previous drive at" <+> text (prPosition prev))

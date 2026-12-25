@@ -351,7 +351,9 @@ v0.1 的端口树重构之后，又复查了一遍新语法的代码。下表记
 
 新模块的根接口由编译器构造。手写根方法、返回接口值或手写端口的实现时，按声明位置诊断。
 
-**内部名。** 输入端口由旁路线 `x_w` 实现，`output reg` 由寄存器 `cnt_reg` 实现。[`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 给这两个实例名加 Id 属性 `IdPPortStorage`，记下端口名。展开时实例名由 [`IStateLoc`](../../src/comp/IStateLoc.hs) 重新生成，属性留在实例路径的 `isl_inst_id` 上，`stateLocPortStorage` 从中取回端口名。两处起名都把对这些实例的读取写成端口名：展开期为位选择起的名字（[`inferName`](../../src/comp/IExpandUtils.hs)，`__h` 编号），以及 [`AConv`](../../src/comp/AConv.hs) 经 [`SignalNaming`](../../src/comp/SignalNaming.hs) 为表达式起的名字（`___d` 编号）。只改起名，实例名不变。写 Verilog 时，[`AVerilog.bindOutputRegs`](../../src/comp/AVerilog.hs) 把已与端口合并的寄存器实例改用端口名，写入值和写使能因此是 `cnt$D_IN`、`cnt$EN`，与模块内声明的寄存器相同；端口名在模块内已被占用，不会有别的名字以 `cnt$` 开头。`.ba` 和 Bluesim 中的实例名仍是 `cnt_reg`。属性随原生模块本体写入 `.bo`，随实例写入 `.ba`。
+**内部名。** 输入端口由旁路线 `x_w` 实现，`output reg` 由寄存器 `cnt_reg` 实现。[`CVParserPorts`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 给这两个实例名加 Id 属性 `IdPPortStorage`，记下端口名。展开时实例名由 [`IStateLoc`](../../src/comp/IStateLoc.hs) 重新生成，属性留在实例路径的 `isl_inst_id` 上，`stateLocPortStorage` 从中取回端口名。两处起名都把对这些实例的读取写成端口名：展开期为位选择起的名字（[`inferName`](../../src/comp/IExpandUtils.hs)，`__h` 编号），以及 [`AConv`](../../src/comp/AConv.hs) 经 [`SignalNaming`](../../src/comp/SignalNaming.hs) 为表达式起的名字（`___d` 编号）。只改起名，实例名不变。写 Verilog 时，[`AVerilog.bindOutputRegs`](../../src/comp/AVerilog.hs) 把已与端口合并的寄存器实例改用端口名，写入值和写使能因此是 `cnt$D_IN`、`cnt$EN`，与模块内声明的寄存器相同。`.ba` 和 Bluesim 中的实例名仍是 `cnt_reg`。属性随原生模块本体写入 `.bo`，随实例写入 `.ba`。
+
+标识符中可以写 `$`。Verilog 后端在两处检查完整信号名，冲突时直接报 G0150。先由 [`AState`](../../src/comp/AState.hs) 检查实际引脚名与输出寄存器存储实例的信号名，涵盖 [`ARenameIO`](../../src/comp/ARenameIO.hs) 改名前后的名字，如 `cnt_reg$EN`。随后 `bindOutputRegs` 在替换写入信号前，检查 `cnt$D_IN` 和 `cnt$EN` 是否与已有引脚、参数、实例或其他信号重名。两次检查都在 `-remove-dollar` 处理之前。
 
 ### 2.3 实例端口
 
@@ -392,6 +394,7 @@ v0.1 的端口树重构之后，又复查了一遍新语法的代码。下表记
 | G0133 | 端口驱动带隐式条件 |
 | G0134 | 实例输出未读，默认关闭，用 `-warn-unread-instance-output` 开启 |
 | G0135 | 应为静态常量的实参依赖运行时值 |
+| G0150 | Verilog 后端发现 `output reg` 的内部信号与其他声明重名 |
 | G0032 | 调度前发现组合环，包括同一模块内端口之间的环，保留旧错误编号 |
 
 ## 3. 组合接口

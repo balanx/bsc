@@ -35,6 +35,7 @@ import ASchedule(AScheduleInfo(..), ExclusiveRulesDB(..), areRulesExclusive,
                  MethodUsesMap, MethodUsers, MethodId(..), UniqueUse(..))
 import AUses(useDropCond)
 import AVerilogUtil(vNameToTask)
+import BackendNamingConventions(createVerilogNameMapForAVInst, isRegInst)
 import RSchedule(RAT, ratToNestedLists)
 import Wires(WireProps(..))
 import Data.Maybe (listToMaybe)
@@ -627,6 +628,18 @@ aState' flags pps schedule_info apkg = do
         state_port_emsgs = [ (noPosition, ENetInstConflict (getIdString inst))
                                  | inst <- state_port_clashes ]
 
+    -- The storage of an output register also has names before it is
+    -- bound to the output in AVerilog. A port capturing either side of
+    -- ARenameIO's mapping would already break the intermediate netlist.
+    let pins = M.fromList [(getIdFString i, i) | i <- port_ids ++ map fst inoutIds]
+        storage_emsgs =
+            [(getIdPosition pin, EOutputRegSignalClash (getIdString pin) (getFString reg))
+            | avi <- vs, let inst = avi_vname avi,
+              Just reg <- [getIdPortStorage inst], isRegInst avi,
+              (old,new) <- createVerilogNameMapForAVInst flags avi,
+              name <- [old,new], name /= getIdFString inst,
+              Just pin <- [M.lookup name pins]]
+
     -- port names vs defs (internal error?)
     --let port_def_clashes = intersect port_ids orig_def_ids
     --    port_def_emsgs = internalError ...
@@ -638,9 +651,9 @@ aState' flags pps schedule_info apkg = do
 
     -- do any always_ready methods have a RDY which is not constant 1?
     case (overused_ports) of
-        []            -> if (null state_port_emsgs)
-                         then EMResult res
-                         else EMError state_port_emsgs
+        []            -> case state_port_emsgs ++ storage_emsgs of
+                           [] -> EMResult res
+                           es -> EMError es
         ((o,m,k,n):_) -> EMError [(getIdPosition o,
                                    EFewPorts (pfpString o) (pfpString m) k n)]
 

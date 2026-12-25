@@ -58,6 +58,27 @@ foreach mode {inline-reg no-inline-reg} {
     native_sim NativeOutputRegTB {mkOutputReg mkOutputBits mkLegacyBits mkOutputDomain}
 }
 
+# The two write signals of an output register must not capture a port.
+# Check before -remove-dollar and with both inlining modes.
+foreach mode {-inline-reg -no-inline-reg -remove-dollar} {
+    erase NativeOutputRegClash.bo
+    compile_verilog_fail_error NativeOutputRegClash.bsv G0150 2 mkRegClashPorts $mode
+    if {$vtest} {
+        find_regexp NativeOutputRegClash.bsv.bsc-vcomp-out {Internal signal `cnt\$EN' for output register `cnt'}
+        find_regexp NativeOutputRegClash.bsv.bsc-vcomp-out {Internal signal `cnt\$D_IN' for output register `cnt'}
+    }
+}
+foreach {top signal} {
+    mkRegClashField   {ctrl_cnt\$EN}
+    mkRegClashStorage {cnt_reg\$EN}
+} {
+    erase NativeOutputRegClash.bo
+    compile_verilog_fail_error NativeOutputRegClash.bsv G0150 1 $top
+    if {$vtest} { find_regexp NativeOutputRegClash.bsv.bsc-vcomp-out $signal }
+}
+erase NativeOutputRegClash.bo
+compile_verilog_pass_no_warning NativeOutputRegClash.bsv mkRegNamesOK {-remove-dollar}
+
 compile_verilog_pass_warning NativeMissing.bsv G0131 4 mkNativeMissing {-unspecified-to 1}
 if {$vtest} {
     find_regexp mkNativeMissing.v {assign y = \{ 4'd0, x \} ;}
