@@ -1,11 +1,11 @@
 > module Parser.BSV.CVParserPorts (
->     nativeIfcName, nativeField, exportNativeIfcs, traverseStmt, nested,
+>     nativeIfcName, nativeField, traverseStmt, nested,
 >     nativeModuleBody, checkPortShadow, portError, nativeBodyError, registerDecl,
 >     equalsDriveError, lowerLegacyBody, liftModuleParams
 >     ) where
 
 > import Control.Monad (unless, when)
-> import Data.List (partition, nub)
+> import Data.List (partition)
 > import Data.Functor.Const (Const(..))
 > import Data.Functor.Identity (runIdentity)
 > import Data.Maybe (maybeToList)
@@ -39,19 +39,6 @@
 
 > nativeField :: PortDecl -> CField
 > nativeField (PortDecl k t i _) = portField k t i
-
-> exportNativeIfcs :: [ImperativeStatement] -> [CExport] -> [CExport]
-> exportNativeIfcs ss explicit = ordinary ++ map CExpConAll auto
->   where
->     -- Exporting an alias also exports the interface of its target.
->     modules = [m | CExpVar m <- explicit] ++
->               [t | ISModule _ a (Just (Pproperties _ ps)) _ _ <- ss,
->                    CExpVar a `elem` explicit, PPNativeAlias t <- ps]
->     auto = nub [iKName k | ISInterface _ k [PINativeIfc m] _ _ <- ss, any (qualEq m) modules]
->     ordinary = filter keep explicit
->     keep (CExpCon i) = i `notElem` auto
->     keep (CExpConAll i) = i `notElem` auto
->     keep _ = True
 
 > -- The internal binder is deliberately not a legal source identifier.  The
 > -- Verilog instance name is independent and must avoid all user bindings.

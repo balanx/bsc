@@ -294,7 +294,7 @@ let p <- mkRelay#(Bit#(8));       // 合法
   - 子接口端口是`子接口名_端口名`, Vector 子接口是`子接口名_下标_端口名`, 如`si_ready`、`ci_0_ready`
   - 拼出来的名字和其它端口重名(如基本端口`si_ready`和子接口端口`si.ready`)时报错, 指出两个端口
 
-- 生成的 interface 在包的顶层定义; 包有显式导出列表且导出了`mkXxx`或它的模块别名时, 编译器自动导出`MkXxxIfc(..)`; 没有导出列表时按 BSV 规则全部导出
+- 生成的接口在包的顶层定义。导出新语法模块 `mkXxx` 或它的模块别名时，编译器自动导出 `MkXxxIfc(..)`，包括全部字段。没有导出列表时按 BSV 规则导出本包的全部定义。
 
 ```bsv
 package Ex;
@@ -308,6 +308,21 @@ endpackage
 import Ex::*;
 MkFooIfc u <- mkFoo;             // 可以使用接口类型 MkFooIfc
 ```
+
+- 门面包按名字转出新语法模块或模块别名时，同样自动转出生成的接口及字段。经过多层门面包，规则不变。可以同时显式写出接口，也可以整包转出。模块和接口仍属于各自的定义包。下例中，若要写限定名，使用 `Ex::mkFoo` 和 `Ex::MkFooIfc`。
+
+```bsv
+package Facade;                  // 转出 Ex 中的 mkFoo
+import Ex::*;
+export mkFoo;                    // 同时转出 Ex 中的 MkFooIfc(..)
+endpackage
+
+// 使用者只需导入门面包
+import Facade::*;
+MkFooIfc u <- mkFoo;
+```
+
+- 转出泛型模块 `mkBar` 后，使用者可以写 `let u <- mkBar#(8);` 或 `MkBarIfc#(8) u <- mkBar;`。只转出别名 `mkBar8`（定义为 `module mkBar8 = mkBar#(8);`）时，使用者可以写 `MkBarIfc#(8) u <- mkBar8;`。这不会转出 `mkBar` 本身。老语法模块沿用原有的接口导出规则。
 
 - `package`、`endpackage` 可以省略，此时包名取文件名，与上游 BSV 相同。生成的接口、具体化 key 和 `.bo` 都用这个包名。例如 `Adder.bsv` 中不写 `package`、定义 `module #(numeric w) mkAdd (...)` 时，包名为 `Adder`，`mkAdd#(8)` 的 key 为 `Adder::mkAdd|w=8`；没有导出列表，生成的接口随全部定义导出。文件名须能作包名，宜以大写字母开头。省略 `package` 时也不能写 `endpackage`。
 
@@ -1206,6 +1221,7 @@ bsc -verilog -u -p +:sub -g mkTop Top.bsv &&
 | 单独编译的模块 | 清单不含单独编译的老语法综合模块和其他包的 `noinline` 函数模块，由用户另行加入文件列表 | [§8.4](#84-生成检查与增量编译) |
 | 老语法综合模块 | 实例化了新语法模块、且单独综合的老语法模块只能作为综合根，被实例化时报 G0145 | [§6.1](#61-实例化) |
 | 第三方脚本 | 遍历 Bluetcl `type full` 时处理 `input`、`output` 成员；自定义 `Bits` 的结构体保留为整体位向量 | [§4.3](#43-生成的接口类型) |
+| 转出原生模块 | 模块和别名都自动转出生成的接口及字段。只转出别名时，原模块仍须单独转出才能按原名调用 | [§4.3](#43-生成的接口类型) |
 
 ## 11. 兼容性与迁移
 

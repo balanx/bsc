@@ -17,7 +17,7 @@ import Data.Char(isSpace, toLower, ord)
 import Data.List(intersect, nub, partition, intersperse, sort,
             isPrefixOf, isSuffixOf, unzip5, intercalate, foldl', stripPrefix)
 import Data.Time.Clock.POSIX(getPOSIXTime)
-import Data.Maybe(isJust, isNothing, fromMaybe)
+import Data.Maybe(isJust, isNothing, fromMaybe, listToMaybe)
 import Numeric(showOct)
 
 import Control.Monad(when, unless, filterM, liftM, foldM)
@@ -83,7 +83,7 @@ import VModInfo(VPathInfo, VPort, VModInfo(vFields, vClk), vf_name,
                 VArgInfo(ClockArg), VWireInfo(..), VClockInfo(input_clocks))
 import Deriving(derive)
 import SymTab
-import NativePorts (checkNativeIfcNames, checkNativeAliases)
+import NativePorts (checkNativeIfcNames, checkNativeAliases, nativeIfcName)
 import Parser.BSV.CVParserCommon (ParsedPackage(..))
 import PortResolve (resolvePortTypes)
 import MakeSymTab(mkSymTab, cConvInst, getPackagesUsedInTypes)
@@ -612,12 +612,14 @@ compilePackage
     --   doesn't update "alldefs"; this is likely OK because it is only used
     --   to build undefined values (in IExpand) and to insert RWires
     --   (in AAddSchedAssumps)
-    let declared = M.fromList [(i,(ts,vs,ps)) |
-                                 Pproperties i ps <- ipkg_pragmas imods, PPNativeModule ts vs <- ps]
+    let nativeDecls pkg = [(i,(ts,vs,ps)) | Pproperties i ps <- ipkg_pragmas pkg,
+                                            PPNativeModule ts vs <- ps]
+        declared = M.fromList (nativeDecls imods)
+        aliasTarget ps = listToMaybe [t | PPNativeAlias t <- ps]
         -- An alias is one configuration of its target and keeps its attributes.
-        attributes ps = case [t | PPNativeAlias t <- ps] of
-            t:_ -> maybe [] (\(_,_,tps) -> tps) (M.lookup t declared)
-            [] -> ps
+        attributes ps = case aliasTarget ps of
+            Just t -> maybe [] (\(_,_,tps) -> tps) (M.lookup t declared)
+            Nothing -> ps
         templates = M.map (\(ts,vs,ps) -> (ts,vs,filter ordinary (attributes ps))) declared
         ordinary (PPNativeModule {}) = False
         ordinary (PPNativeAlias {}) = False
@@ -747,10 +749,15 @@ compilePackage
     t <- getNow
     -- Finally, generate interface files
     start flags DFwriteBin
+    -- IConv has qualified both native constructors and alias targets.
+    -- Keep the defining package even when re-exporting through a facade.
+    let nativeIfcs = M.fromList
+            [(i, nativeIfcName (fromMaybe i (aliasTarget ps))) |
+                pkg <- imods : binmods0, (i,(_,_,ps)) <- nativeDecls pkg]
     -- Generate the user-visible type signature
-    (bi_sig, pkgsUsedInExports) <- genUserSign errh symt mctx
+    (bi_sig, pkgsUsedInExports) <- genUserSign errh symt nativeIfcs mctx
     -- Generate a type signature where everything is visible
-    bo_sig <- genEverythingSign errh symt mctx
+    bo_sig <- genEverythingSign errh symt nativeIfcs mctx
 
     -- Check for unused imports by combining packages from all three sources
     let (CPackage _ _ imports _ _ _ _) = mctx

@@ -74,7 +74,9 @@ GenBin / SpecPlan 写出 .bo 和各综合根的 .vlist
 
 #### 1.3.1 模块头与字段
 
-[`hasPortHeader` 和 `pNativeModule`](../../src/comp/Parser/BSV/CVParser.lhs) 根据起始 token 选择语法。`module mkX();` 仍返回 `Empty`。参数写在模块名之后、括号内是端口列表时，`paramsAfterName` 在分派前报 P0225。新头部生成包级 `ISInterface` 和 `ISModule`，分别带 `PINativeIfc` 与 `PPNativeModule`。后者保留类型和值形参的声明顺序。显式导出模块或其别名时，[`exportNativeIfcs`](../../src/comp/Parser/BSV/CVParserPorts.lhs) 补出根接口及字段。模块别名 `module 名字 = ...;` 的解析见 [7.1](#171-哪些实例会独立生成)。
+[`hasPortHeader` 和 `pNativeModule`](../../src/comp/Parser/BSV/CVParser.lhs) 根据起始 token 选择语法。`module mkX();` 仍返回 `Empty`。参数写在模块名之后、括号内是端口列表时，`paramsAfterName` 在分派前报 P0225。新头部生成包级 `ISInterface` 和 `ISModule`，分别带 `PINativeIfc` 与 `PPNativeModule`。后者保留类型和值形参的声明顺序。模块别名 `module 名字 = ...;` 的解析见 [§1.7.1](#171-哪些实例会独立生成)。
+
+**生成接口的导出。** [`bsc.hs`](../../src/comp/bsc.hs) 从本包和依赖包的 `PPNativeModule` 建立模块到生成接口的映射。模块名带定义包限定，别名用 [`IConv`](../../src/comp/IConv.hs) 解析后的 `PPNativeAlias` 目标确定接口。[`genSign`](../../src/comp/GenSign.hs) 解析导出名、展开整包转出后，对每个导出的新语法模块或别名补入根接口及全部字段。接口有 `PIComposite` 时同时补入反向类型。显式导出的同一接口在映射中只保留一份。本包导出和多层转出都遵循[同一规则](syntax.md#43-生成的接口类型)。签名保留原定义包，未使用导入检查通过符号表的 `vi_pkg` 记录直接提供模块的门面包。
 
 [`portField`](../../src/comp/NativePorts.hs) 生成 `CField`。输入用 `InputPort__#(T)`，输出和输出寄存器都用 `OutputPort__#(T)`。端口属性保留名称及常就绪、输入常使能等约定。组合接口保留声明类型。[Prelude 的定义](../../src/Libraries/Base1/Prelude.bs)包含打包数据的读或写操作及内部编号。普通数据读取的结果仍是 `T`。
 
@@ -489,7 +491,7 @@ v0.1 的端口树重构之后，又复查了一遍新语法的代码。下表记
 ### 5.1 综合根、入口和实参
 
 - 原生模块上的 `(* synthesize *)` 被忽略并报 G0136。`-g` 选择带类型形参或带 `Clock`/`Reset` 以外值形参的原生根报 G0137。入口与私有本体及模块别名见[实参分类](#171-哪些实例会独立生成)。带这些形参的模块可改为用 `-g` 选择它的别名。
-- [`bsc.hs`](../../src/comp/bsc.hs) 在 `DFwriteBin` 阶段生成导出签名，与上游相同。子模块的 `genPackageName` 绑定到定义包。
+- [`bsc.hs`](../../src/comp/bsc.hs) 在 `DFwriteBin` 阶段生成导出签名，并按[模块头与字段](#131-模块头与字段)的规则补入生成的接口。子模块的 `genPackageName` 绑定到定义包。
 - [`adaptModuleMonad`](../../src/comp/IExpandParams.hs) 处理 `ModuleContext`。替换 `IsModule` 字典后，只有其余参数类型和结果接口都不变，才把基础模块的实例化请求提升到调用者的上下文。否则在原上下文内联。
 
 ### 5.2 展开与诊断

@@ -5370,8 +5370,7 @@ parameters to the parsers that might take them.
 >            importPkgs = concat [pkgs | ISImport _ pkgs <- importStmts]
 >            imports = [CImpId False pkg | pkg <- importPkgs]
 >            selfImports = [pkg | pkg <- importPkgs, pkg == name]
->            explicit = concat [ids | ISExport _ ids <- exportStmts]
->            exportedIds = exportNativeIfcs stmtsNoImportsExports explicit
+>            exportedIds = concat [ids | ISExport _ ids <- exportStmts]
 >            exports = if null exportedIds then Right [] else Left exportedIds
 >            -- endpackage is only required if the package was specified
 >            endpackage = maybe (return ())

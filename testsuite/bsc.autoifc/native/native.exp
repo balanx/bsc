@@ -21,6 +21,53 @@ if {$vtest} {
     find_regexp mkNoPkgTop.v "$add u\\("
 }
 
+# A module or alias carries its generated interface through each facade.
+# An explicit interface export is harmless and the key keeps its owner.
+foreach defines {
+    {-D WHOLE -g mkFacadeBar}
+    {-D MODULE -D LET}
+    {-D MODULE}
+    {-D MODULE_IFC}
+    {-D GENERIC -D INFER}
+    {-D GENERIC -D LET}
+    {-D GENERIC}
+    {-D GENERIC -D LET -D RELAY}
+    {-D BOTH -D BAR}
+    {-D LOCAL_ALIAS}
+    {-D ALIAS -D BAR -D LET}
+    {-D ALIAS -D BAR}
+    {-D ALIAS_IFC -D BAR}
+} {
+    erase NativeFacade.bo
+    erase NativeFacadeRelay.bo
+    erase NativeFacadeUse.bo
+    set mode [lindex $defines 1]
+    if {$vtest && $mode in {WHOLE GENERIC}} {
+        set bar [spec_name {NativeFacadeLib::mkBar|w=8}]
+        erase $bar.v
+    }
+    compile_verilog_pass_no_warning NativeFacadeUse.bsv mkFacadeUse $defines
+    if {$vtest && $mode in {WHOLE GENERIC}} {
+        find_regexp $bar.v {// key: NativeFacadeLib::mkBar\|w=8}
+    }
+}
+if {$vtest} {
+    find_regexp mkBar8.v {// key: NativeFacadeLib::mkBar8\n}
+    find_regexp mkLocal8.v {// key: NativeFacade::mkLocal8\n}
+}
+# Neither a different module nor a legacy wrapper exports MkBarIfc.
+# The alias exports the interface but does not export the target itself.
+foreach {defines code message} {
+    {-D MODULE -D HIDDEN}  T0007 {Unbound type constructor `MkBarIfc'}
+    {-D LEGACY -D GENERIC} T0007 {Unbound type constructor `MkBarIfc'}
+    {-D ALIAS -D INFER}    T0004 {Unbound variable `mkBar'}
+} {
+    erase NativeFacade.bo
+    erase NativeFacadeUse.bo
+    compile_verilog_fail_error NativeFacadeUse.bsv $code 1 mkFacadeUse $defines
+    if {$vtest} { find_regexp NativeFacadeUse.bsv.bsc-vcomp-out $message }
+}
+
 # Output registers are always part of the port declaration. Only ordinary
 # internal registers follow the inlining option.
 foreach mode {inline-reg no-inline-reg} {

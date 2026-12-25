@@ -35,10 +35,10 @@ import TypeCheck(qualifyClassDefaults)
 
 -- only exports what the user asked to export
 -- (auto-exports everything if the user said nothing)
-genUserSign :: ErrorHandle -> SymTab -> CPackage -> IO (CSignature, S.Set Id)
-genUserSign errh symtab cpkg@(CPackage pkgName _ _ _ _ _ _) =
+genUserSign :: ErrorHandle -> SymTab -> M.Map Id Id -> CPackage -> IO (CSignature, S.Set Id)
+genUserSign errh symtab nativeIfcs cpkg@(CPackage pkgName _ _ _ _ _ _) =
     -- XXX should we internal error on any errors or warnings?
-    case (genSign errh False symtab cpkg) of
+    case (genSign errh False symtab nativeIfcs cpkg) of
         Left msgs -> bsError errh msgs
         Right (sign, warns, reexportedPkgs) -> do
             when (not $ null warns) $ bsWarning errh warns
@@ -51,9 +51,9 @@ genUserSign errh symtab cpkg@(CPackage pkgName _ _ _ _ _ _) =
 
 -- export everything as visible (for internal use in the evaluator)
 -- XXX eventually combine this with the above and just have one CSignature
-genEverythingSign :: ErrorHandle -> SymTab -> CPackage -> IO CSignature
-genEverythingSign errh symtab cpkg =
-    case (genSign errh True symtab cpkg) of
+genEverythingSign :: ErrorHandle -> SymTab -> M.Map Id Id -> CPackage -> IO CSignature
+genEverythingSign errh symtab nativeIfcs cpkg =
+    case (genSign errh True symtab nativeIfcs cpkg) of
         Left msgs -> internalError ("genEverythingSign")
         Right (sig, _, _) -> return sig
 
@@ -66,9 +66,9 @@ genEverythingSign errh symtab cpkg =
 --      Right sign -> writeFileCatch fn (gshow sign)
 
 -- Returns: Either errors (signature, warnings, packages used by non-empty re-exports)
-genSign :: ErrorHandle -> Bool -> SymTab -> CPackage ->
+genSign :: ErrorHandle -> Bool -> SymTab -> M.Map Id Id -> CPackage ->
            Either [EMsg] (CSignature, [WMsg], S.Set Id)
-genSign errh exportAll symt
+genSign errh exportAll symt nativeIfcs
         pkg@(CPackage currentPkg exportList imps impsigs fixs ds0 includes) =
     let
         -- in the absence of typeclass defaults that are typechecked,
@@ -108,9 +108,24 @@ genSign errh exportAll symt
 
         hasEmptyQual i = (getIdQual i == fsEmpty)
 
+        -- A native module or alias exports its generated interface with
+        -- all fields, including the opposite direction of a composite.
+        -- Wait for name resolution and package expansion so that local
+        -- exports and re-exports use the same rule.
+        exportedNatives = [(m, i) | CExpVar m <- exps, Just i <- [M.lookup m nativeIfcs]]
+        ifcExports = [(j, True) | (_, i) <- exportedNatives, j <- i : flipped i]
+        flipped i = case findType symt i of
+            Just (TypeInfo _ _ _ (TIstruct (SInterface ps) _) _) ->
+                [opp | PIComposite opp <- ps]
+            _ -> []
+        -- The signature retains the defining package. A name may have
+        -- reached this scope through a different, directly imported package.
+        nativeImports = S.fromList [p | (m, _) <- exportedNatives,
+                                        Just p <- [findVar symt (unQualId m) >>= vi_pkg]]
+
         -- a map containing entries for all (qualified) Ids to be exported,
         -- and indicating whether it was exported with (..)
-        em = M.fromList (map mkExp exps)
+        em = M.fromList (map mkExp exps ++ ifcExports)
         -- create the entries, and sanity check the exports
         mkExp e | hasEmptyQual (eName e) =
             internalError ("mkExp: not qualified: " ++ ppReadable (eName e))
@@ -306,7 +321,7 @@ genSign errh exportAll symt
             [] -> if (not (null failedExports))
                   then internalError ("failed exports: " ++
                                       ppReadable failedExports)
-                  else Right (sign, warns, reexportedPkgs)
+                  else Right (sign, warns, S.union reexportedPkgs nativeImports)
             errs -> Left errs
 
 -- ---------------
