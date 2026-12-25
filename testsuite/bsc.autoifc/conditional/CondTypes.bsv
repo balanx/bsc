@@ -102,4 +102,33 @@ module mkTypesTop (input #(32) x input b
     assign x2 = g2.x;
 endmodule
 
+// Every pair of different types is separated by an if/else.
+module #(numeric n) mkWidths (
+    if (valueOf(n) == 0)      input #(8) d
+    else if (valueOf(n) == 1) input #(16) d
+    else                      input #(32) d
+    output #(32) y
+);
+    if (valueOf(n) == 0)      assign y = zeroExtend(d);
+    else if (valueOf(n) == 1) assign y = zeroExtend(d);
+    else                      assign y = d;
+endmodule
+
+// Same-type declarations in independent branches still merge.
+module mkWidthsTop (
+    output #(32) y0, y1, y2
+    if (True) input #(32) x
+    if (True) input #(32) x
+);
+    let a <- mkWidths#(0);
+    let b <- mkWidths#(1);
+    let c <- mkWidths#(2);
+    assign a.d = truncate(x);
+    assign b.d = truncate(x);
+    assign c.d = x;
+    assign y0 = a.y;
+    assign y1 = b.y;
+    assign y2 = c.y;
+endmodule
+
 endpackage

@@ -87,6 +87,60 @@ module #(numeric n) mkBad (if (valueOf(n) > 4) input #(32) d else output d outpu
     assign y = True;
 endmodule
 `endif
+// These declarations are checked even though mkBad is never instantiated.
+`ifdef TYPES_OVERLAP
+module #(numeric n) mkBad (
+    if (valueOf(n) > 1) input #(8) d
+    if (valueOf(n) < 9) input #(16) d
+    output y
+);
+    assign y = True;
+endmodule
+`endif
+`ifdef TYPES_SEPARATE
+module #(numeric n) mkBad (
+    if (valueOf(n) > 4)  input #(8) d
+    if (valueOf(n) <= 4) input #(16) d
+    output y
+);
+    assign y = True;
+endmodule
+`endif
+`ifdef TYPES_NESTED
+module #(numeric n) mkBad (
+    if (valueOf(n) == 0) input #(8) d
+    else begin
+        if (valueOf(n) > 1) input #(16) d
+        if (valueOf(n) < 9) input #(32) d
+    end
+    output y
+);
+    assign y = True;
+endmodule
+`endif
+`ifdef TYPES_PARENT
+module #(numeric n) mkBad (
+    if (valueOf(n) > 1) begin
+        input #(8) d
+        if (valueOf(n) < 9) input #(16) d
+    end
+    output y
+);
+    assign y = True;
+endmodule
+`endif
+`ifdef TYPES_SAME_POS
+// The two 'if' tokens have the same source position but are independent.
+module #(numeric n) mkBad (
+`line(CondErrors.bsv,10,1,0)
+    if (valueOf(n) > 1) input #(8) d
+`line(CondErrors.bsv,10,1,0)
+    if (valueOf(n) > 8) input a else input #(16) d
+    output y
+);
+    assign y = True;
+endmodule
+`endif
 `ifdef DYNAMIC
 module (Reg#(Bool) r) mkDyn (if (r) input d output y);
     assign y = True;

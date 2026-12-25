@@ -1,4 +1,4 @@
-# Conditional ports (syntax.md 4.5.1-4.5.3)
+# Conditional ports (syntax.md 4.5.1-4.5.4)
 #
 # CondPorts: port presence follows the actual parameters, declarations of
 # one name merge, and two absent ends of a connection are skipped.
@@ -7,7 +7,7 @@
 # CondMore: enumeration comparisons, a condition on SizeOf and noReset.
 # CondRun: the generated modules in Verilog and Bluesim simulation.
 # CondErrors: absent ports in use (G0143), dynamic conditions (G0135) and
-# the declaration rules (P0225).
+# the declaration rules (P0225, P0227).
 
 compile_verilog_pass_no_warning CondPorts.bsv mkCondTop
 if {$vtest} {
@@ -43,8 +43,12 @@ if {$vtest} {
     find_regexp mkCdcTop.v "$cdc b\\(\\.CLK\\(CLK\\), \\.RST_N\\(RST_N\\), \\.d\\(b\\\$d\\), \\.q\\(b\\\$q\\)\\);"
 }
 
-compile_verilog_pass_no_warning CondTypes.bsv mkTypesTop
+compile_verilog_pass_no_warning CondTypes.bsv mkTypesTop {-g mkWidthsTop}
 if {$vtest} {
+    find_regexp mkWidthsTop.v {^  input  \[31 : 0\] x;$}
+    find_regexp [spec_name {CondTypes::mkWidths|n=0}].v {^  input  \[7 : 0\] d;$}
+    find_regexp [spec_name {CondTypes::mkWidths|n=1}].v {^  input  \[15 : 0\] d;$}
+    find_regexp [spec_name {CondTypes::mkWidths|n=2}].v {^  input  \[31 : 0\] d;$}
     set typed8 [spec_name {CondTypes::mkTyped|n=8}]
     set typed2 [spec_name {CondTypes::mkTyped|n=2}]
     set generic [spec_name {CondTypes::mkTypedGeneric|m=2}]
@@ -123,4 +127,10 @@ foreach {define code message} {
     erase CondErrors.bo
     compile_fail_error CondErrors.bsv $code 1 "-D $define"
     find_regexp CondErrors.bsv.bsc-out $message
+}
+foreach define {TYPES_OVERLAP TYPES_SEPARATE TYPES_NESTED TYPES_PARENT TYPES_SAME_POS} {
+    erase CondErrors.bo
+    compile_fail_error CondErrors.bsv P0227 1 "-D $define"
+    find_regexp CondErrors.bsv.bsc-out {d: different types require opposite branches of the same 'if'/'else'}
+    find_regexp CondErrors.bsv.bsc-out {Previous declaration at "CondErrors.bsv", line [0-9]+, column [0-9]+}
 }

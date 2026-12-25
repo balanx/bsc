@@ -204,17 +204,20 @@ verilator --lint-only -Werror-UNOPTFLAT \
 
 ### 1.4 条件端口
 
-[conditional.exp](conditional/conditional.exp) 共 101 项，另有一组 Bluetcl 检查。
+[conditional.exp](conditional/conditional.exp) 共 120 项，另有一组 Bluetcl 检查。
 
 | 用例 | 检查点 |
 |---|---|
 | [CondPorts](conditional/CondPorts.bsv) | `mkFoo(2, True)` 生成全部端口，`mkFoo(0, False)` 只有 `a`、`y`，父模块按实际引脚连接。同名同类型的端口合并为一个。两端都不存在的整组连接既不连接也不报错 |
 | [CondClock](conditional/CondClock.bsv) | `mkCdc(c3)` 的 key 为 `CondClock::mkCdc`，有 `c2` 和 `q2`。`mkCdc(noClock)` 的 key 为 `CondClock::mkCdc\|c2=noClock`，生成 `mkCdc_3e22cf8b7302cfad`，没有这两个引脚 |
-| [CondTypes](conditional/CondTypes.bsv) | 同名端口按类型参数取不同类型。input、output、`output reg`（含复位值）和组合接口的引脚位宽随实参变化。规则中的 `if` 也能选到对应的声明。泛型父模块不写 provisos，`.bo` 中补上的约束写作 `Bits t1 n1` |
+| [CondTypes](conditional/CondTypes.bsv) | 同名端口按类型参数取不同类型。input、output、`output reg`（含复位值）和组合接口的引脚位宽随实参变化。`mkWidths` 的 `if` / `else if` / `else` 分别生成 8、16、32 位的 `d`。`mkWidthsTop` 中两个独立 `if` 声明的同型 `x` 合并成一个引脚。规则中的 `if` 也能选到对应的声明。泛型父模块不写 provisos，`.bo` 中补上的约束写作 `Bits t1 n1` |
 | [CondMore](conditional/CondMore.bsv) | 枚举比较 `mode == Fast \|\| mode == Turbo` 按实参选出端口，key 中写作 `mode=Fast` 等构造名。`valueOf(SizeOf#(t)) != 0` 在 `t` 为 `Bit#(0)` 时去掉 `d`、`q`。`mkRst(noReset)` 的 key 为 `CondMore::mkRst\|r2=noReset`，没有 `held` 和 `r2` |
 | [CondRun](conditional/CondRun.bsv) | 以上模块分别在 Verilog 和 Bluesim 中运行 20 拍，逐拍核对输出 |
 | [CondErrors](conditional/CondErrors.bsv) | 报 G0143 的情况：模块体读写不存在的端口、父模块驱动或读取不存在的端口、整组连接只有一端存在。条件不是展开期常量报 G0135。报 P0227 的情况：条件引用端口、同名不同类型的条件含值参数或不支持的运算（如 `valueOf(n) * 2 > 8`）、在条件不符处使用、条件写法不一致、方向不同。同一分支重复声明报 P0225 |
+| [CondErrors](conditional/CondErrors.bsv) 的同名异型声明 | 未实例化的 `mkBad` 在声明时即报 P0227，指出两处声明。覆盖两个独立 `if` 的条件重叠、条件互补、同一 `else` 中的两个独立 `if`、外层和内层各声明一次，以及两条 `if` 经预处理后源码位置相同 |
 | [cond_ports.tcl](../bsc.bluetcl/targeted/port_types/cond_ports.tcl) | `module porttypes`、`module ports`、`submodule ports` 只列实际引脚，`type full` 列出全部端口 |
+
+**旧包复测。** 用修改前的编译器构建一个包，在两个独立的 `if` 中分别为 `n > 1` 和 `n < 9` 声明 8 位和 16 位的 `d`。新编译器解析源码时报 P0227。若父模块直接导入旧 `.bo`，取 `n = 4` 时仍能复现子模块输出 8 位、父模块连线 16 位的错误。升级时须[重编依赖库](syntax.md#111-升级步骤)。
 
 ### 1.5 独立生成
 

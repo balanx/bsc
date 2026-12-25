@@ -4543,12 +4543,11 @@ the ports created for the argument (clock port names, gates, etc.).
 >         "A module can be passed as a parameter, not as a data port.")
 >     pPortNames k t
 
-> type PortItem = ([(Position,Bool,CExpr)],PortDecl)
+> data PortTree = PortDecls [PortDecl] | PortIf Position CExpr [PortTree] [PortTree]
 
 > -- if (c) item [else item]. A branch is one item or begin ... end.
-> -- Each port records the conditions of the branches around it.
-> pPortItem :: SV_Parser [PortItem]
-> pPortItem = pPortIf <|> (map ((,) []) <$> pPortGroup)
+> pPortItem :: SV_Parser PortTree
+> pPortItem = pPortIf <|> (PortDecls <$> pPortGroup)
 >   where
 >     pPortIf = do
 >         pos <- getPos
@@ -4556,11 +4555,29 @@ the ports created for the argument (clock port names, gates, etc.).
 >         cond <- pInParens pExpression
 >         yes <- pBranch
 >         no <- option [] (pKeyword SV_KW_else >> pBranch)
->         return ([((pos,True,cond):path,d) | (path,d) <- yes] ++
->                 [((pos,False,cond):path,d) | (path,d) <- no])
+>         return (PortIf pos cond yes no)
 >     pBranch = (pKeyword SV_KW_begin >>
->                concat <$> manyTill (optional (pSymbol SV_SYM_comma) >> pPortItem) (pKeyword SV_KW_end))
->               <|> pPortItem
+>                manyTill (optional (pSymbol SV_SYM_comma) >> pPortItem) (pKeyword SV_KW_end))
+>               <|> ((:[]) <$> pPortItem)
+
+> -- Number the 'if' nodes, since preprocessing can give distinct nodes
+> -- the same source position. Paths run from the outermost branch inwards.
+> data PortBranch = PortBranch Int Bool Position CExpr
+> type PortItem = ([PortBranch],PortDecl)
+
+> flattenPorts :: [PortTree] -> [PortItem]
+> flattenPorts = snd . walk 0
+>   where
+>     walk n trees = let (next,groups) = mapAccumL item n trees in (next,concat groups)
+>     item n (PortDecls ds) = (n,map ((,) []) ds)
+>     item n (PortIf pos cond yes no) =
+>         let (m,ys) = walk (n+1) yes
+>             (next,ns) = walk m no
+>             arm b ps = [(PortBranch n b pos cond : path,d) | (path,d) <- ps]
+>         in (next,arm True ys ++ arm False ns)
+
+> portKey :: PortItem -> [(Int,Bool)]
+> portKey (path,_) = [(n,b) | PortBranch n b _ _ <- path]
 
 > -- Declarations of one name with the same direction and type are one
 > -- port, present when any of their branches is taken.
@@ -4568,20 +4585,21 @@ the ports created for the argument (clock port names, gates, etc.).
 > mergePorts items = do
 >     let names = nub [i | (_,PortDecl _ _ i _) <- items]
 >         declared = S.fromList names
->         conds = nubBy (\(a,_,_) (b,_,_) -> a == b) [c | (path,_) <- items, c <- path]
->     forM_ conds $ \(pos,_,c) ->
+>         conds = nubBy (\(PortBranch a _ _ _) (PortBranch b _ _ _) -> a == b)
+>                       [c | (path,_) <- items, c <- path]
+>     forM_ conds $ \(PortBranch _ _ pos c) ->
 >         unless (S.null (S.intersection declared (snd (getFVE c)))) $
 >             failWithErr (pos, ENativeCondDecl "A port condition can use module parameters, not ports.")
 >     let same (PortDecl k t _ e) (PortDecl k' t' _ e') =
 >             k == k' && t == t' && fmap pvpString e == fmap pvpString e'
->         lit (_,True,c) = c
->         lit (pos,False,c) = cVApply (setIdPosition pos idNot) [c]
->         conj path@((pos,_,_):_) = foldr1 (\a b -> cVApply (setIdPosition pos idAnd) [a,b]) (map lit path)
+>         lit (PortBranch _ True _ c) = c
+>         lit (PortBranch _ False pos c) = cVApply (setIdPosition pos idNot) [c]
+>         conj path@(PortBranch _ _ pos _:_) = foldr1 (\a b -> cVApply (setIdPosition pos idAnd) [a,b]) (map lit path)
 >         conj [] = internalError "conditionalPorts: empty path"
 >         disj pos = foldr1 (\a b -> cVApply (prelude_id pos fsOr) [a,b])
 >         port i = do
 >           let uses = [(path,d) | (path,d@(PortDecl _ _ j _)) <- items, j == i]
->               keys = [[(pos,b) | (pos,b,_) <- path] | (path,_) <- uses]
+>               keys = map portKey uses
 >               d = snd (head uses)
 >           when (length uses > 1) $ do
 >             when (any null keys || length (nub keys) /= length keys) $
@@ -4625,7 +4643,7 @@ the ports created for the argument (clock port names, gates, etc.).
 > typedPort :: [Id] -> Id -> [PortItem] ->
 >              SV_Parser (PortDecl, CExpr, [(Id,Id,CType)], [([(String,Bool)],Id)])
 > typedPort values i uses = do
->     let keys = [[(p,b) | (p,b,_) <- path] | (path,_) <- uses]
+>     let keys = map portKey uses
 >         pos = getPosition i
 >         onlyTypes = getIdBaseString i ++ ": ports of one name with different types need " ++
 >                     "conditions on type parameters only, such as 'valueOf(n) > 4'."
@@ -4635,7 +4653,16 @@ the ports created for the argument (clock port names, gates, etc.).
 >         usesValues c = not (S.null (S.intersection (S.fromList values) (snd (getFVE c))))
 >     when (any null keys || length (nub keys) /= length keys) $
 >         portError i "Duplicate module parameter or port."
->     tys <- forM uses $ \(path,_) -> forM path $ \(p,b,c) ->
+>     -- Different types must split at an 'if' common to both paths.
+>     -- Separate 'if' statements give no such guarantee.
+>     let exclusive ((p,b):ps) ((q,c):qs) = p == q && (b /= c || exclusive ps qs)
+>         exclusive _ _ = False
+>     forM_ (uniquePairs (zip keys (map snd uses))) $ \((xs,PortDecl _ t a _),(ys,PortDecl _ u b _)) ->
+>         when (t /= u && not (exclusive xs ys)) $
+>             failWithErr (getPosition b, ENativeCondDecl (getIdBaseString i ++
+>                 ": different types require opposite branches of the same 'if'/'else'. " ++
+>                 "Previous declaration at " ++ prPosition (getPosition a) ++ "."))
+>     tys <- forM uses $ \(path,_) -> forM path $ \(PortBranch _ b p c) ->
 >         case condType c of
 >           _ | usesValues c -> failWithErr (p, ENativeCondDecl onlyTypes)
 >           Just t -> return (if b then t else tNot t)
@@ -4647,9 +4674,9 @@ the ports created for the argument (clock port names, gates, etc.).
 >         ty = foldr (\(c,t) e -> tIf c t e) (last types) (zip (init conds) types)
 >         aliasId n = setIdBaseString i (getIdBaseString i ++ "$" ++ show n)
 >         aliases = [(aliasId n, i, t) | (n,t) <- zip [0::Int ..] types]
->         branch (path,_) = [(pvpString c,b) | (_,b,c) <- path]
->         lit (_,True,c) = c
->         lit (p,False,c) = cVApply (setIdPosition p idNot) [c]
+>         branch (path,_) = [(pvpString c,b) | PortBranch _ b _ c <- path]
+>         lit (PortBranch _ True _ c) = c
+>         lit (PortBranch _ False p c) = cVApply (setIdPosition p idNot) [c]
 >         conj path = foldr1 (\a b -> cVApply (setIdPosition pos idAnd) [a,b]) (map lit path)
 >         present = foldr1 (\a b -> cVApply (prelude_id pos fsOr) [a,b]) (map (conj . fst) uses)
 >         cast x = cVApply (prelude_id pos (mkFString "portCast__")) [x]
@@ -4864,7 +4891,7 @@ the ports created for the argument (clock port names, gates, etc.).
 >           _ -> return ()
 >         first <- pPortItem
 >         rest <- many (optional (pSymbol SV_SYM_comma) >> pPortItem)
->         return (concat (first:rest))
+>         return (flattenPorts (first:rest))
 >     (ports,conds,aliases,branches) <- conditionalPorts (map fst rawParams) items
 >     let (monadType,context) = defaultModuleMonadInfo pos
 >         ifc = nativeIfcName name
